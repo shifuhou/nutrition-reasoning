@@ -65,6 +65,32 @@ pip install -r requirements.txt
 python example.py
 ```
 
+## Web UI
+
+An interactive demo (stdlib `http.server` + a single HTML page) lets you enter a
+patient profile, run the recommender, and visualize the reasoning paths over the
+clinical KG. Four views: ranked **Recommendations**, an interactive **Reasoning
+graph** (click a recipe to isolate its paths), the **Meta-path** templates +
+edge-weight table, and a **KG explorer** of the clinical graph.
+
+```bash
+python -m web.server          # http://127.0.0.1:8000
+python -m web.server 8080     # custom port
+```
+
+The LLM gate/select toggle (Bedrock Claude, see below) is enabled automatically
+when credentials are available; otherwise it runs the deterministic pipeline.
+
+> Graph rendering loads cytoscape.js from a CDN, so the browser needs internet
+> the first time. The Python backend itself has no third-party dependency.
+
+### LLM hooks (Bedrock Claude)
+
+`reasoning/llm.py` wires `llm_gate`/`llm_select` to AWS Bedrock Claude Sonnet 4.5.
+It reads credentials from a gitignored `.env` at the repo root
+(`AWS_BEARER_TOKEN_BEDROCK`, `AWS_REGION`) and needs `boto3` (`pip install boto3`).
+Both hooks fall back to deterministic behaviour on any error.
+
 Regenerate the clinical KG data after editing node definitions:
 
 ```bash
