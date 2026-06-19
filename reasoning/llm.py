@@ -1,9 +1,21 @@
 """Bedrock Claude hooks for the nutrition reasoning engine.
 
-This wires the two optional LLM steps of ``Recommender`` (``llm_gate`` and
-``llm_select``) to AWS Bedrock's Claude Sonnet 4.5, mirroring the original
-nutrition chatbot's setup. Credentials are read from a gitignored ``.env`` at
-the repo root (``AWS_BEARER_TOKEN_BEDROCK`` + ``AWS_REGION``).
+This wires the optional LLM steps of ``Recommender`` to AWS Bedrock's Claude
+Sonnet 4.5. Credentials are read from a gitignored ``.env`` at the repo root
+(``AWS_BEARER_TOKEN_BEDROCK`` + ``AWS_REGION``).
+
+Where the LLM acts — by design, **once, at the very end**:
+The recommender first runs the deterministic meta-path beam search, which
+materializes every Patient→Recipe reasoning path and its score. By the time we
+reach the final recipe selection the *reasoning is already fixed and on display*
+— so that is the natural place for a single LLM **judgment**: read each
+candidate's complete reasoning chains and decide which recommendations are
+genuinely well-justified.
+
+The mid-search frontier gate (``llm_gate``) is therefore **off by default**:
+pruning beam paths before their reasoning is complete is the wrong moment to ask
+the LLM. The deterministic edge-weight prune handles that step. Pass
+``use_gate=True`` if you really want the LLM in the loop there too.
 
 Both hooks are defensive: any error or malformed model output makes them return
 an empty result, and the recommender then falls back to its deterministic
@@ -14,8 +26,8 @@ Usage::
     from reasoning import Recommender
     from reasoning.llm import make_bedrock_hooks
 
-    gate, select = make_bedrock_hooks()           # claude-sonnet by default
-    rec = Recommender(llm_gate=gate, llm_select=select)
+    gate, judge = make_bedrock_hooks()            # gate is None; judge runs at the end
+    rec = Recommender(llm_gate=gate, llm_select=judge)
 """
 
 from __future__ import annotations
@@ -111,8 +123,14 @@ def _chain_str(pv, node_ids: list[str]) -> str:
     return " -> ".join(parts)
 
 
-def make_bedrock_hooks(model: str = "claude-sonnet", region: str | None = None):
-    """Build ``(llm_gate, llm_select)`` backed by Bedrock Claude.
+def make_bedrock_hooks(model: str = "claude-sonnet", region: str | None = None,
+                       use_gate: bool = False):
+    """Build ``(llm_gate, llm_judge)`` backed by Bedrock Claude.
+
+    The judge runs once, at the final recipe-selection step, over the fully
+    materialized reasoning. The mid-search ``llm_gate`` is returned only when
+    ``use_gate=True`` (otherwise ``None``, and the beam frontier is pruned
+    deterministically).
 
     Returns deterministic-fallback-safe callables. If Bedrock can't be reached
     at construction time, returns ``(None, None)`` so ``Recommender`` simply
@@ -143,24 +161,38 @@ def make_bedrock_hooks(model: str = "claude-sonnet", region: str | None = None):
         idxs = _parse_keep_indices(text, len(frontier))[:k2]
         return [frontier[i] for i in idxs]
 
-    def llm_select(pv, recs, k):
-        """Pick the final k recipes from the deterministic prefilter."""
+    def llm_judge(pv, recs, k):
+        """Final-step judgment over the fully-formed reasoning.
+
+        Each candidate recipe arrives with its complete, already-scored
+        reasoning chains — the rationale is fixed and on display. The LLM acts
+        as a clinical reviewer: it reads every chain and keeps only the recipes
+        whose reasoning genuinely justifies recommending them to this patient,
+        ordered best-first. It may return fewer than ``k`` (rejecting weakly
+        justified candidates is a valid judgment)."""
         lines = []
         for i, r in enumerate(recs):
-            chains = "; ".join(_chain_str(pv, [n.id for n in p.nodes])
-                               for p in r.top_paths[:2])
-            lines.append(f"{i}: [score {r.score}] {r.recipe_name} | {chains}")
+            chains = "\n     - " + "\n     - ".join(
+                _chain_str(pv, [n.id for n in p.nodes]) for p in r.top_paths)
+            lines.append(f"[{i}] {r.recipe_name}  (score {r.score})"
+                         f"\n     reasoning:{chains}")
         prompt = (
-            "You are selecting recipes to recommend to a pediatric-oncology "
-            "patient. Each candidate lists its name and the reasoning paths "
-            "that justify it.\n\n"
-            f"Pick the best {k} recipes. Favour variety and the strongest, most "
-            "relevant clinical justifications.\n\n"
-            + "\n".join(lines)
-            + f'\n\nReply with ONLY JSON: {{"keep": [<up to {k} indices, best first>]}}'
+            "You are the clinical reviewer at the final step of a "
+            "pediatric-oncology recipe recommender. The meta-path reasoning is "
+            "already complete: each candidate below comes with the exact "
+            "reasoning chains that justify it (Patient → … → Recipe). Your job "
+            "is NOT to invent reasoning — it is to JUDGE the reasoning shown.\n\n"
+            f"Patient: {pv.patient_summary}\n\n"
+            f"Keep up to {k} recipes whose displayed reasoning soundly and "
+            "relevantly justifies recommending them to THIS patient. Prefer "
+            "strong, on-point clinical justifications and a spread of distinct "
+            "concerns; drop any whose reasoning is weak, redundant, or "
+            "irrelevant — returning fewer is fine.\n\n"
+            "Candidates:\n" + "\n".join(lines)
+            + f'\n\nReply with ONLY JSON: {{"keep": [<indices, best first>]}}'
         )
-        text = claude.complete(prompt, max_tokens=512)
+        text = claude.complete(prompt, max_tokens=700)
         idxs = _parse_keep_indices(text, len(recs))[:k]
         return [recs[i] for i in idxs]
 
-    return llm_gate, llm_select
+    return (llm_gate if use_gate else None), llm_judge

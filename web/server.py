@@ -57,9 +57,9 @@ def _llm() -> Recommender | None:
         _llm_tried = True
         try:
             from reasoning.llm import make_bedrock_hooks
-            gate, select = make_bedrock_hooks()
-            if gate:
-                _llm_rec = Recommender(llm_gate=gate, llm_select=select)
+            gate, judge = make_bedrock_hooks()   # gate is None by default
+            if judge:
+                _llm_rec = Recommender(llm_gate=gate, llm_select=judge)
         except Exception as e:  # pragma: no cover - defensive
             print(f"[web] LLM hooks unavailable: {e}")
     return _llm_rec

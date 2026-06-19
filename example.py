@@ -11,9 +11,9 @@ def main():
     # Wire Bedrock Claude hooks (creds from gitignored .env). If Bedrock is
     # unreachable, make_bedrock_hooks() returns (None, None) and the Recommender
     # transparently falls back to its deterministic pipeline.
-    gate, select = make_bedrock_hooks()
-    print(f"LLM hooks: {'ON (Bedrock Claude)' if gate else 'OFF (deterministic)'}\n")
-    rec = Recommender(llm_gate=gate, llm_select=select)
+    gate, judge = make_bedrock_hooks()  # judge runs at the final step; gate off by default
+    print(f"LLM judgment: {'ON (Bedrock Claude)' if judge else 'OFF (deterministic)'}\n")
+    rec = Recommender(llm_gate=gate, llm_select=judge)
 
     profile = {
         "basic_info": {"age": "6", "sex": "female", "weight": "16"},
