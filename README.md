@@ -138,7 +138,7 @@ By default the extractor writes to `clinical_graph_data_extracted.py` and never
 clobbers the in-use `clinical_graph_data.py`. It needs Bedrock creds in the
 repo-root `.env` (same as the LLM hooks) and `PyPDF2`.
 
-### KG2 — recipe graph (`reasoning/unified_graph.py`)
+### KG2 — recipe graph (`kg_build/kg2_recipes/` → `reasoning/unified_graph.py`)
 
 **Source: the Mexican food-composition database `TABLAS_ALIMENTOS.pdf`** (~600
 pages). `build_dataset.py` (a faithful port of `build_dataset.ipynb`) extracts its
@@ -230,16 +230,20 @@ It reads credentials from a gitignored `.env` at the repo root
 The mid-search `llm_gate` is off by default (`make_bedrock_hooks(use_gate=True)`
 to enable). Both hooks fall back to deterministic behaviour on any error.
 
-Regenerate the graph data (both build lines, from the repo root):
+## Rebuilding the graph data
+
+The repo ships pre-built data (`clinical_graph_data.py`, `new_foods.pkl`), so the
+recommender runs without rebuilding anything. To regenerate from source, run the
+two pipelines from the repo root (both need Bedrock creds in `.env`):
 
 ```bash
-# LINE 1 — KG1 (clinical) from the PAHO guide
-python -m kg_build.kg1_clinical.extract_kg                          # -> clinical_graph_data_extracted.py
+# LINE 1 — KG1 (clinical) from the PAHO guide PDF
+python -m kg_build.kg1_clinical.extract_kg                                          # -> clinical_graph_data_extracted.py
 python -m kg_build.kg1_clinical.extract_kg --out reasoning/clinical_graph_data.py   # adopt as the live KG
 
 # LINE 2 — KG2 (recipes) from the food-composition tables
-python -m kg_build.kg2_recipes.build_dataset      # TABLAS_ALIMENTOS.pdf -> foods.pkl
-python -m kg_build.kg2_recipes.enrich_recipes     # foods.pkl -(LLM)-> new_foods.pkl
+python -m kg_build.kg2_recipes.build_dataset      # TABLAS_ALIMENTOS.pdf --(pdfplumber)--> foods.pkl
+python -m kg_build.kg2_recipes.enrich_recipes     # foods.pkl --(LLM)--> new_foods.pkl
 ```
 
 ## License
