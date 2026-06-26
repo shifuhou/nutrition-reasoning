@@ -68,17 +68,111 @@ rec = Recommender(
 )
 ```
 
+## How the knowledge graphs are built
+
+The reasoning engine runs over **two knowledge graphs that are merged into one
+unified graph** at load time:
+
+```
+  KG1  clinical nutrition ontology      KG2  recipes (from new_foods.pkl)
+  (cancer → treatment → drug →               (Recipe nodes + ingredients)
+   symptom → goal/constraint → food)                 │
+            │                                         │  share FoodCategory nodes
+            └──────────────► unified_graph.py ◄───────┘
+                       (+ per-session Patient overlay)
+                                  │
+                             recommender.py
+```
+
+`kg_schema.py` defines the shared ontology: 13 node types
+(`CancerGroup`, `CancerSubgroup`, `Treatment`, `Drug`, `Symptom`, `NutrientGoal`,
+`Constraint`, `FoodCategory`, `Supplement`, `NutritionalRisk`, `AssessmentParam`,
+`FeedingRoute`, `ClinicalRationale` + runtime `Patient`/`Recipe`) and ~20
+relationship types, each with its valid source/target. Both graphs are validated
+against it.
+
+### KG1 — clinical nutrition graph (`reasoning/extract_kg.py`)
+
+Sources: the **ICCC-3** childhood-cancer classification (Steliarova-Foucher et al.,
+*Cancer* 2005) and the **PAHO/WHO Nutritional Care Guide for Pediatric Cancer**
+(2022).
+
+KG1 is built by **schema-guided extraction** — a **hybrid** that keeps the clean
+taxonomy deterministic and *extracts the clinical knowledge from the paper with an
+LLM*:
+
+- **Frozen** (hand-curated, from `kg_nodes.py`): the ICCC-3 cancer taxonomy
+  (`CancerGroup`/`CancerSubgroup` + `has_subgroup`), the `Treatment` anchor nodes,
+  and the cancer→treatment (`treated_by`) bridge. A clean external taxonomy where
+  extraction would only add noise.
+- **Extracted** (LLM, grounded in the PAHO guide PDF): every nutrition
+  relationship — `Drug → Symptom` side effects, `Symptom → NutrientGoal /
+  Constraint / forbidden & helpful foods`, `NutrientGoal → food`, supplements,
+  `NutritionalRisk → feeding-route`, etc.
+
+  How it works: the guide PDF is split into page-chunks and each chunk is sent to
+  Bedrock Claude as a native **PDF document block**, with a **schema-derived system
+  prompt** (the allowed node types, the relationship types with their valid
+  source/target, and the existing canonical node ids as a controlled vocabulary to
+  reuse) cached across chunks. The model returns schema-constrained
+  `{nodes, edges}` JSON (structured output). Per-chunk results are then merged
+  (deduped against the canonical vocabulary, accent-insensitively, so foods stay in
+  Spanish and bridge to recipes), validated with `validate_graph()`, and
+  **repaired** — dangling edges and edges whose endpoint types violate the ontology
+  are dropped and reported. Every extracted node/edge carries `source_pages`
+  provenance.
+
+```bash
+python -m reasoning.extract_kg                  # -> reasoning/clinical_graph_data_extracted.py
+python -m reasoning.extract_kg --pages 1-12     # cheap single-chunk smoke test (no write)
+python -m reasoning.extract_kg --model claude-opus
+# To adopt the extracted graph as the live one:
+python -m reasoning.extract_kg --out reasoning/clinical_graph_data.py
+```
+
+By default the extractor writes to `clinical_graph_data_extracted.py` and never
+clobbers the in-use `clinical_graph_data.py`. It needs Bedrock creds in the
+repo-root `.env` (same as the LLM hooks) and `PyPDF2`.
+
+### KG2 — recipe graph (`reasoning/unified_graph.py`)
+
+Recipes come from `new_foods.pkl` (food/recipe rows with `main_ingredients`,
+`cooking_methods`, `seasonings`). `UnifiedGraph.build()`:
+
+1. loads KG1 (`CLINICAL_GRAPH`),
+2. creates one `Recipe` node per recipe, and
+3. for each `main_ingredient`, resolves it to an existing `FoodCategory` (exact
+   then accent-insensitive fuzzy match) **or auto-creates** an `auto_*`
+   `FoodCategory` node, then links `Recipe —contains→ FoodCategory`.
+
+The recipe layer therefore welds onto KG1 through **shared `FoodCategory` nodes** —
+that bridge is what lets a Patient→Symptom→…→FoodCategory clinical path reach a
+concrete recipe. At query time `inject_patient()` overlays a per-session `Patient`
+node (diagnosis, symptoms, treatment, likes/dislikes/allergies, plus a WHO
+weight-for-age z-score → `NutritionalRisk`) without mutating the base graph.
+
 ## Layout
 
 ```
 reasoning/
-  kg_nodes.py / kg_nodes_part2.py   node definitions (source of truth)
-  build_kg.py                       assembles nodes + edges -> clinical_graph_data.py
-  kg_schema.py                      graph validation
-  clinical_graph_data.py            generated clinical KG (CLINICAL_GRAPH)
-  unified_graph.py                  clinical KG + recipes + per-session Patient overlay
+  kg_schema.py                      ontology: node/relationship types + validation
+  extract_kg.py                     KG1: schema-guided extraction from the PAHO guide PDF
+  kg_nodes.py / kg_nodes_part2.py   frozen cancer taxonomy + treatment anchors (used by extract_kg)
+  build_kg.py                       legacy placeholder: early rule-based KG1 draft
+  clinical_graph_data.py            clinical KG (KG1, CLINICAL_GRAPH)
+  unified_graph.py                  KG1 + recipes (KG2) + per-session Patient overlay
   recommender.py                    META_PATHS beam search + scoring + LLM hooks
-new_foods.pkl                       recipe data
+  llm.py                            Bedrock Claude: recommender hooks + extraction client
+
+KG1 sources (papers):
+  ICCC-3 Steliarova-Foucher 2005 ... .pdf           childhood-cancer classification
+  Nutritional Care Guide for Pediatric Cancer.pdf   PAHO/WHO guide (extracted into KG1)
+
+KG2 sources (recipes):
+  new_foods.pkl                     recipe data consumed by unified_graph.py
+  TABLAS_ALIMENTOS.pdf              Mexican food-composition tables (recipe source)
+  build_dataset.ipynb + data.pkl    pipeline that builds new_foods.pkl from the tables
+
 static/data/who/growth_data.json    WHO weight-for-age LMS tables (z-score → risk)
 ```
 
@@ -118,10 +212,11 @@ It reads credentials from a gitignored `.env` at the repo root
 The mid-search `llm_gate` is off by default (`make_bedrock_hooks(use_gate=True)`
 to enable). Both hooks fall back to deterministic behaviour on any error.
 
-Regenerate the clinical KG data after editing node definitions:
+Regenerate the clinical KG (KG1) from the PAHO guide:
 
 ```bash
-python -m reasoning.build_kg
+python -m reasoning.extract_kg                          # -> clinical_graph_data_extracted.py
+python -m reasoning.extract_kg --out reasoning/clinical_graph_data.py   # adopt as the live KG
 ```
 
 ## License

@@ -1,3 +1,10 @@
-# The reasoning engine uses only the Python standard library.
+# The reasoning engine itself uses only the Python standard library.
 # (json, pickle, math, re, unicodedata, dataclasses, collections, logging)
 # No third-party runtime dependencies.
+
+# --- Optional, for the LLM steps only ---
+# boto3:   Bedrock Claude hooks (reasoning/llm.py) + KG1 extraction
+# PyPDF2:  build-time only — KG1 extraction from the PAHO guide PDF
+#          (reasoning/extract_kg.py). Not needed to run the recommender.
+boto3
+PyPDF2

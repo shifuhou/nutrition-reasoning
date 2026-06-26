@@ -76,8 +76,13 @@ class BedrockClaude:
 
         self.model_id = BEDROCK_MODEL_MAP.get(model, model)
         region = region or os.environ.get("AWS_REGION") or DEFAULT_REGION
+        # Default read_timeout is 60s; PDF extraction (large input + long output)
+        # needs more, so bump it and add retries.
+        from botocore.config import Config
+        cfg = Config(read_timeout=300, connect_timeout=15,
+                     retries={"max_attempts": 3, "mode": "standard"})
         # boto3 auto-detects AWS_BEARER_TOKEN_BEDROCK for bearer auth.
-        self._client = boto3.client("bedrock-runtime", region_name=region)
+        self._client = boto3.client("bedrock-runtime", region_name=region, config=cfg)
 
     def complete(self, prompt: str, *, temperature: float = 0.0,
                  max_tokens: int = 1024) -> str:
@@ -90,6 +95,27 @@ class BedrockClaude:
         resp = self._client.invoke_model(modelId=self.model_id, body=json.dumps(body))
         data = json.loads(resp["body"].read())
         return data["content"][0]["text"] if data.get("content") else ""
+
+    def complete_blocks(self, system, content_blocks, *, temperature: float = 0.0,
+                        max_tokens: int = 16000, output_config=None) -> str:
+        """Native Anthropic messages call with a system prompt + multimodal content
+        blocks (text / PDF ``document`` / image / cache_control). Returns the model's
+        concatenated text output. Used by the KG extractor (``extract_kg.py``)."""
+        body = {
+            "anthropic_version": "bedrock-2023-05-31",
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": [{"role": "user", "content": content_blocks}],
+        }
+        if system is not None:
+            body["system"] = system
+        if output_config is not None:
+            body["output_config"] = output_config
+        resp = self._client.invoke_model(modelId=self.model_id, body=json.dumps(body))
+        data = json.loads(resp["body"].read())
+        blocks = data.get("content") or []
+        text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+        return text or (blocks[0].get("text", "") if blocks else "")
 
 
 def _parse_keep_indices(text: str, n: int) -> list[int]:
