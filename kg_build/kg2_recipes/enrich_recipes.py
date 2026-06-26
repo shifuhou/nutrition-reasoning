@@ -17,9 +17,9 @@ This is a faithful port of the enrichment loop in the original `test.ipynb`
 (the `gen_recipe` prompt is inlined below). Build-time only; needs Bedrock creds
 in the repo-root `.env` (same as the LLM hooks).
 
-Run:
-    python enrich_recipes.py                       # foods.pkl -> new_foods.pkl (+ data.pkl)
-    python enrich_recipes.py --limit 100 --model claude-sonnet
+Run from the repo root:
+    python -m kg_build.kg2_recipes.enrich_recipes              # foods.pkl -> new_foods.pkl (+ data.pkl)
+    python -m kg_build.kg2_recipes.enrich_recipes --limit 100 --model claude-sonnet
 """
 import argparse
 import json

@@ -332,7 +332,7 @@ def validate_graph(graph_data):
 
 if __name__ == "__main__":
     import json
-    from .clinical_graph_data import CLINICAL_GRAPH
+    from reasoning.clinical_graph_data import CLINICAL_GRAPH
 
     result = validate_graph(CLINICAL_GRAPH)
     print(f"Valid: {result['valid']}")

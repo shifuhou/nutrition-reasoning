@@ -30,10 +30,10 @@ touch the in-use reasoning/clinical_graph_data.py. To adopt the extracted graph,
 pass --out reasoning/clinical_graph_data.py explicitly.
 
 Run (from the repo root):
-    python -m reasoning.extract_kg                 # full extraction -> *_extracted.py
-    python -m reasoning.extract_kg --pages 1-12    # cheap single-chunk smoke test
-    python -m reasoning.extract_kg --model claude-opus
-    python -m reasoning.extract_kg --dry-run       # extract + validate, don't write
+    python -m kg_build.kg1_clinical.extract_kg              # full extraction -> *_extracted.py
+    python -m kg_build.kg1_clinical.extract_kg --pages 1-12 # cheap single-chunk smoke test
+    python -m kg_build.kg1_clinical.extract_kg --model claude-opus
+    python -m kg_build.kg1_clinical.extract_kg --dry-run    # extract + validate, don't write
 
 Needs PyPDF2 (build-time only) and Bedrock creds in the repo-root .env
 (AWS_BEARER_TOKEN_BEDROCK, AWS_REGION) — same as reasoning/llm.py.
@@ -49,21 +49,21 @@ from collections import defaultdict
 
 from PyPDF2 import PdfReader, PdfWriter
 
-from reasoning.kg_nodes import CANCER_GROUPS, CANCER_SUBGROUPS, TREATMENTS, DRUGS
-from reasoning.kg_nodes_part2 import (SYMPTOMS, NUTRIENT_GOALS, CONSTRAINTS, FOOD_CATEGORIES,
-                                      SUPPLEMENTS, NUTRITIONAL_RISKS, ASSESSMENT_PARAMS,
-                                      FEEDING_ROUTES)
-from reasoning.kg_schema import NODE_TYPES, RELATIONSHIP_TYPES, validate_graph
-from reasoning.unified_graph import _normalize
-from reasoning.llm import BedrockClaude
+from .kg_nodes import CANCER_GROUPS, CANCER_SUBGROUPS, TREATMENTS, DRUGS
+from .kg_nodes_part2 import (SYMPTOMS, NUTRIENT_GOALS, CONSTRAINTS, FOOD_CATEGORIES,
+                            SUPPLEMENTS, NUTRITIONAL_RISKS, ASSESSMENT_PARAMS,
+                            FEEDING_ROUTES)
+from .kg_schema import NODE_TYPES, RELATIONSHIP_TYPES, validate_graph
+from reasoning.unified_graph import _normalize   # runtime util (accent-insensitive normalize)
+from reasoning.llm import BedrockClaude           # runtime Bedrock client
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger("extract_kg")
 
-_ROOT = pathlib.Path(__file__).resolve().parent.parent
-_PKG = pathlib.Path(__file__).resolve().parent
+_ROOT = pathlib.Path(__file__).resolve().parents[2]   # repo root
 GUIDE_PDF = str(_ROOT / "Nutritional Care Guide for Pediatric Cancer.pdf")
-DEFAULT_OUT = str(_PKG / "clinical_graph_data_extracted.py")
+# Write next to the runtime KG; never clobbers the in-use clinical_graph_data.py.
+DEFAULT_OUT = str(_ROOT / "reasoning" / "clinical_graph_data_extracted.py")
 
 # ------------------------------------------------------------------
 # What is frozen vs extracted

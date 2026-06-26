@@ -1,17 +1,17 @@
 """
 Reasoning subsystem
 ===================
-Self-contained package for the clinical knowledge graph + meta-path recipe
+Self-contained runtime package for the clinical knowledge graph + meta-path recipe
 recommender. Everything about *how a reasoning path is found* lives here:
 
-    kg_nodes.py / kg_nodes_part2.py   node definitions (source of truth)
-    build_kg.py                       assembles nodes + edges -> clinical_graph_data.py
-    kg_schema.py                      graph validation
-    clinical_graph_data.py            generated clinical KG data (CLINICAL_GRAPH)
-    unified_graph.py                  clinical KG + recipes + per-session Patient overlay
+    clinical_graph_data.py            generated clinical KG data (KG1, CLINICAL_GRAPH)
+    unified_graph.py                  clinical KG + recipes (KG2) + per-session Patient overlay
     recommender.py                    META_PATHS beam search + scoring + LLM hooks
+    llm.py                            Bedrock Claude recommender hooks
 
-Regenerate the KG data with:  python -m reasoning.build_kg
+The two graph-build pipelines that PRODUCE the data this engine consumes live in
+the separate `kg_build/` package (kg1_clinical/ and kg2_recipes/). Regenerate KG1
+with:  python -m kg_build.kg1_clinical.extract_kg
 
 Public API (import from `reasoning` directly):
     from reasoning import get_recommender, recommend, Recommender

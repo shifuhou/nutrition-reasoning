@@ -17,9 +17,9 @@ step is NOT part of this script.
 This is a faithful port of build_dataset.ipynb. **Build-time only** — it is not
 imported by the reasoning engine and needs pdfplumber + pandas.
 
-Run (re-extraction is slow — only needed if the source PDF changes):
-    python build_dataset.py                                  # -> foods.pkl (+ tables.pkl)
-    python build_dataset.py --pages 30-629 --out foods.pkl --raw-out tables.pkl
+Run from the repo root (re-extraction is slow — only needed if the PDF changes):
+    python -m kg_build.kg2_recipes.build_dataset             # -> foods.pkl (+ tables.pkl)
+    python -m kg_build.kg2_recipes.build_dataset --pages 30-629 --out foods.pkl
 """
 import argparse
 import pickle
