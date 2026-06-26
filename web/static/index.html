@@ -16,6 +16,7 @@
 <script defer src="/static/js/api.js"></script>
 <script defer src="/static/js/graph.js"></script>
 <script defer src="/static/js/kg.js"></script>
+<script defer src="/static/js/tools.js"></script>
 <script defer src="/static/js/recommend.js"></script>
 <script defer src="/static/js/meta.js"></script>
 <script defer src="/static/js/chat.js"></script>
@@ -60,6 +61,7 @@
       <div class="tab" data-pane="graph">Reasoning graph</div>
       <div class="tab" data-pane="metap">Meta-paths</div>
       <div class="tab" data-pane="kg">KG explorer</div>
+      <div class="tab" data-pane="shop">🛒 Shop</div>
     </div>
 
     <div class="pane chat active" id="pane-chat">
@@ -98,6 +100,10 @@
       <div id="cyKg"></div>
       <div class="legend" id="legendKg"></div>
       <div class="hint">Toggle layers · the clinical KG is what meta-paths traverse; recipes attach via “contains”</div>
+    </div>
+
+    <div class="pane" id="pane-shop">
+      <div id="shop"><div class="empty">Pick a recipe → <b>🛠 Tools</b> → <b>Shop</b> to find goods for it.</div></div>
     </div>
   </section>
 </main>

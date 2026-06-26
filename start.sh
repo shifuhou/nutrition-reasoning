@@ -19,6 +19,21 @@ LOGFILE="$LOGDIR/web.log"
 PIDFILE="$BASE_DIR/web_${WEB_PORT}.pid"
 mkdir -p "$LOGDIR"
 
+# Python: 优先项目 venv,其次 python3,最后 python(跨 macOS/Linux)
+if [ -n "${PYTHON:-}" ]; then :;
+elif [ -x "$BASE_DIR/.venv/bin/python" ]; then PYTHON="$BASE_DIR/.venv/bin/python";
+elif command -v python3 >/dev/null 2>&1; then PYTHON="python3";
+else PYTHON="python"; fi
+
+# 端口占用检测:macOS 用 lsof,Linux 用 ss(可移植)
+port_in_use() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | tail -n +2
+  elif command -v ss >/dev/null 2>&1; then
+    ss -ltnp 2>/dev/null | grep ":$1 "
+  fi
+}
+
 echo "==================================================="
 echo " Starting Nutrition Reasoning Web UI"
 echo "==================================================="
@@ -30,7 +45,7 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
 fi
 
 # Port already taken by another process?
-INUSE="$(ss -ltnp 2>/dev/null | grep ":$WEB_PORT " | head -1)"
+INUSE="$(port_in_use "$WEB_PORT" | head -1)"
 if [ -n "$INUSE" ]; then
   echo "[start] WARNING: port $WEB_PORT is already in use; run ./stop.sh or change WEB_PORT."
   echo "        $INUSE"
@@ -39,7 +54,7 @@ fi
 
 cd "$BASE_DIR"
 WEB_PORT="$WEB_PORT" WEB_HOST="$WEB_HOST" \
-  nohup python -m web.server "$WEB_PORT" "$WEB_HOST" >>"$LOGFILE" 2>&1 &
+  nohup "$PYTHON" -m web.server "$WEB_PORT" "$WEB_HOST" >>"$LOGFILE" 2>&1 &
 PID=$!
 echo "$PID" > "$PIDFILE"
 

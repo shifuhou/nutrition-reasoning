@@ -86,7 +86,52 @@ td.w{color:var(--accent2);font-weight:700;text-align:right}
 .empty{color:var(--muted);font-size:13px;padding:30px;text-align:center}
 .spinner{display:inline-block;width:13px;height:13px;border:2px solid #ffffff44;border-top-color:#fff;
          border-radius:50%;animation:spin .7s linear infinite;vertical-align:-2px;margin-right:6px}
+.spinner.dark{border-color:#2f7fe033;border-top-color:var(--accent)}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* ---------- per-recommendation tools menu ---------- */
+.rec .tools{margin-left:auto;position:relative}
+.toolsbtn{background:var(--panel2);border:1px solid var(--line);color:var(--muted);border-radius:7px;
+      padding:3px 9px;font-size:13px;cursor:pointer;line-height:1.4}
+.toolsbtn:hover{color:var(--text);border-color:var(--accent)}
+.toolsmenu{position:absolute;right:0;top:28px;z-index:20;background:var(--panel);border:1px solid var(--line);
+      border-radius:9px;box-shadow:var(--shadow);min-width:172px;overflow:hidden;padding:4px}
+.toolsmenu .mi{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:6px;cursor:pointer;font-size:13px}
+.toolsmenu .mi:hover{background:var(--panel2)}
+.toolsmenu .mi .ic{font-size:15px}
+.toolsmenu .mi .d{font-size:11px;color:var(--muted)}
+/* ---------- shop pane ---------- */
+#shop{padding:16px;max-width:1080px}
+.shop-head{display:flex;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap}
+.shop-head .rname{font-weight:700;font-size:16px}
+.src-badge{font-size:11px;font-weight:700;border-radius:20px;padding:2px 9px}
+.src-live{background:#0fa98a22;color:#0c8f74;border:1px solid #0fa98a55}
+.src-demo{background:#e6a23c22;color:#b9791b;border:1px solid #e6a23c66}
+.shop-note{font-size:12px;color:var(--muted);background:var(--panel2);border:1px solid var(--line);
+      border-radius:8px;padding:8px 11px;margin:8px 0}
+.shop-group{margin-top:18px}
+.shop-group .gh{font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);
+      margin-bottom:10px;display:flex;align-items:center;gap:8px}
+.shop-group .gh .cnt{background:var(--panel2);border:1px solid var(--line);border-radius:20px;padding:1px 8px;font-size:11px}
+.goods{display:grid;grid-template-columns:repeat(auto-fill,minmax(184px,1fr));gap:12px}
+.good{background:var(--panel);border:1px solid var(--line);border-radius:11px;overflow:hidden;
+      display:flex;flex-direction:column;transition:border-color .15s,box-shadow .15s}
+.good:hover{border-color:var(--accent);box-shadow:var(--shadow)}
+.good .thumb{height:110px;display:flex;align-items:center;justify-content:center;font-size:38px;
+      background:linear-gradient(135deg,#f4f6fa,#e9eef6);border-bottom:1px solid var(--line)}
+.good .thumb img{width:100%;height:100%;object-fit:contain}
+.good .body{padding:10px 11px;display:flex;flex-direction:column;gap:6px;flex:1}
+.good .gt{font-size:13px;font-weight:600;line-height:1.35;color:var(--text);
+      display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.good .meta{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-top:auto}
+.good .price{font-weight:800;font-size:15px;color:var(--text)}
+.good .stars{color:#e6a23c}
+.good .tag{font-size:10px;font-weight:700;border-radius:5px;padding:1px 6px}
+.tag-prepared{background:#0fa98a1f;color:#0c8f74}
+.tag-ingredient{background:#2f7fe01f;color:#2f7fe0}
+.good .buy{display:block;text-align:center;background:var(--accent);color:#fff;text-decoration:none;
+      font-size:12px;font-weight:700;padding:8px;margin:0 11px 11px;border-radius:7px}
+.good .buy:hover{filter:brightness(1.08)}
+.good.oos{opacity:.62}
 /* ---------- chat ---------- */
 .pane.chat{display:none;flex-direction:column}
 .pane.chat.active{display:flex}

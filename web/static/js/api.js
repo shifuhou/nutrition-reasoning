@@ -18,6 +18,19 @@ NR.Api = (function () {
     return r.json();
   }
 
+  async function tools() {
+    return (await fetch("/api/tools")).json();
+  }
+
+  async function runTool(payload) {
+    const r = await fetch("/api/tools/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return r.json();
+  }
+
   /* Stream a chat turn. Parses the NDJSON body line by line and calls
      onEvent(event) for each JSON event as it arrives. */
   async function chatStream(payload, onEvent) {
@@ -42,5 +55,5 @@ NR.Api = (function () {
     }
   }
 
-  return { schema, kg, recommend, chatStream };
+  return { schema, kg, recommend, tools, runTool, chatStream };
 })();

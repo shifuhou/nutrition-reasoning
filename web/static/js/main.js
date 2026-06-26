@@ -35,6 +35,7 @@
 
   // Boot.
   NR.Chat.init();
+  NR.Tools.init();
   loadSchema();
   NR.Recommend.run();
 })();

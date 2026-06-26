@@ -63,7 +63,8 @@ NR.Recommend = (function () {
     if (!d.recommendations.length) h += `<div class="empty">No recipes matched. Try other symptoms/likes.</div>`;
     d.recommendations.forEach((r, i) => {
       h += `<div class="rec" data-i="${i}"><div class="top"><span class="badge">${r.score}</span>`
-        + `<span class="name">${r.recipe_name}</span></div>`;
+        + `<span class="name">${r.recipe_name}</span>`
+        + `<div class="tools"><button class="toolsbtn" title="Tools">🛠</button></div></div>`;
       r.top_paths.forEach((p) => { h += `<div class="path"><span class="pscore">${p.score}</span>${chainHtml(p.nodes)}</div>`; });
       h += `</div>`;
     });
@@ -74,11 +75,19 @@ NR.Recommend = (function () {
       h += `</div>`;
     }
     el.innerHTML = h;
-    el.querySelectorAll(".rec[data-i]").forEach((card) => card.onclick = () => {
-      el.querySelectorAll(".rec").forEach((c) => c.classList.remove("sel"));
-      card.classList.add("sel");
-      NR.Graph.isolate(d.recommendations[+card.dataset.i]);
-      NR.switchToTab("graph");
+    el.querySelectorAll(".rec[data-i]").forEach((card) => {
+      const rec = d.recommendations[+card.dataset.i];
+      card.onclick = () => {
+        el.querySelectorAll(".rec").forEach((c) => c.classList.remove("sel"));
+        card.classList.add("sel");
+        NR.Graph.isolate(rec);
+        NR.switchToTab("graph");
+      };
+      const button = card.querySelector(".toolsbtn");
+      if (button) button.onclick = (event) => {
+        event.stopPropagation();
+        NR.Tools.toggleMenu(card, rec, d.patient_summary || "");
+      };
     });
   }
 

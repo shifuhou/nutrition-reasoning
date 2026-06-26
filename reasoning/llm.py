@@ -1,8 +1,14 @@
 """Bedrock Claude hooks for the nutrition reasoning engine.
 
 This wires the optional LLM steps of ``Recommender`` to AWS Bedrock's Claude
-Sonnet 4.5. Credentials are read from a gitignored ``.env`` at the repo root
-(``AWS_BEARER_TOKEN_BEDROCK`` + ``AWS_REGION``).
+Sonnet 4.5. Credentials are read from a gitignored ``.env`` at the repo root.
+Either AWS auth style works — boto3 picks up whichever is present:
+
+  * Classic IAM:  ``AWS_ACCESS_KEY_ID`` + ``AWS_SECRET_ACCESS_KEY``
+                  (+ optional ``AWS_SESSION_TOKEN``)   ← SigV4 signing
+  * Bedrock API key:  ``AWS_BEARER_TOKEN_BEDROCK``     ← bearer-token auth
+
+Region comes from ``AWS_REGION`` (falls back to ``us-east-2``).
 
 Where the LLM acts — by design, **once, at the very end**:
 The recommender first runs the deterministic meta-path beam search, which
@@ -74,15 +80,27 @@ class BedrockClaude:
         load_dotenv()
         import boto3  # imported lazily so the module loads even without boto3
 
+        # Accept either auth style. boto3 signs with whichever is present:
+        # classic IAM access-key/secret (SigV4) OR a Bedrock bearer token.
+        has_iam = bool(os.environ.get("AWS_ACCESS_KEY_ID")
+                       and os.environ.get("AWS_SECRET_ACCESS_KEY"))
+        has_bearer = bool(os.environ.get("AWS_BEARER_TOKEN_BEDROCK"))
+        if not (has_iam or has_bearer):
+            raise RuntimeError(
+                "No AWS credentials found. Put AWS_ACCESS_KEY_ID + "
+                "AWS_SECRET_ACCESS_KEY (or AWS_BEARER_TOKEN_BEDROCK) in the "
+                "repo-root .env."
+            )
+        self.auth_mode = "iam" if has_iam else "bearer"
+
         self.model_id = BEDROCK_MODEL_MAP.get(model, model)
-        region = region or os.environ.get("AWS_REGION") or DEFAULT_REGION
+        self.region = region or os.environ.get("AWS_REGION") or DEFAULT_REGION
         # Default read_timeout is 60s; PDF extraction (large input + long output)
         # needs more, so bump it and add retries.
         from botocore.config import Config
         cfg = Config(read_timeout=300, connect_timeout=15,
                      retries={"max_attempts": 3, "mode": "standard"})
-        # boto3 auto-detects AWS_BEARER_TOKEN_BEDROCK for bearer auth.
-        self._client = boto3.client("bedrock-runtime", region_name=region, config=cfg)
+        self._client = boto3.client("bedrock-runtime", region_name=self.region, config=cfg)
 
     def complete(self, prompt: str, *, temperature: float = 0.0,
                  max_tokens: int = 1024) -> str:

@@ -22,8 +22,12 @@ if [ -f "$PIDFILE" ]; then
   rm -f "$PIDFILE"
 fi
 
-# 2) Fallback: free the port (in case the PID file was lost).
-P="$(ss -ltnp 2>/dev/null | grep ":$WEB_PORT " | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2)"
+# 2) Fallback: free the port if the PID file was lost (lsof on macOS, ss on Linux).
+if command -v lsof >/dev/null 2>&1; then
+  P="$(lsof -nP -iTCP:"$WEB_PORT" -sTCP:LISTEN -t 2>/dev/null | head -1)"
+else
+  P="$(ss -ltnp 2>/dev/null | grep ":$WEB_PORT " | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2)"
+fi
 if [ -n "${P:-}" ]; then
   kill -9 "$P" 2>/dev/null || true
   echo "[stop] freed port $WEB_PORT (PID $P)"; stopped=1

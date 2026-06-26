@@ -7,7 +7,9 @@ Thin routing only — all logic lives in ``services.py`` (backend) and
     GET  /static/...           -> css / js assets
     GET  /api/schema           -> meta-paths, edge weights, feature flags
     GET  /api/kg               -> clinical graph {nodes, edges}
+    GET  /api/tools            -> available per-recipe tool descriptors
     POST /api/recommend        -> ranked recipes + reasoning paths (JSON)
+    POST /api/tools/run        -> run a tool against a recipe (JSON)
     POST /api/chat             -> one chat turn, streamed as NDJSON
 
 Run from the repo root:
@@ -48,6 +50,14 @@ class ChatRequest(BaseModel):
     use_llm: bool = False
 
 
+class ToolRunRequest(BaseModel):
+    tool: str = ""
+    recipe_id: str | None = None
+    recipe_index: int | None = None
+    patient_summary: str = ""
+    params: dict = {}
+
+
 # ---- routes --------------------------------------------------------------
 @app.get("/")
 def index():
@@ -64,9 +74,25 @@ def api_kg(include_recipes: bool = False):
     return services.kg_payload(include_recipes)
 
 
+@app.get("/api/tools")
+def api_tools():
+    return services.tools_payload()
+
+
 @app.post("/api/recommend")
 def api_recommend(req: RecommendRequest):
     return services.recommend_payload(req.profile, req.intent_symptoms, req.use_llm)
+
+
+@app.post("/api/tools/run")
+def api_tool_run(req: ToolRunRequest):
+    return services.tool_run_payload(
+        req.tool,
+        recipe_id=req.recipe_id,
+        recipe_index=req.recipe_index,
+        patient_summary=req.patient_summary,
+        params=req.params,
+    )
 
 
 @app.post("/api/chat")
