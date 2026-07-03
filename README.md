@@ -203,7 +203,8 @@ python example.py
 
 ## Web UI
 
-An interactive demo (stdlib `http.server` + a single HTML page) with five views:
+An interactive demo (a **FastAPI** JSON/NDJSON API + a static single-page front
+end) with five views:
 
 - **Chat** — a natural-language assistant (see below).
 - **Recommendations** — enter a patient profile and run the recommender.
@@ -217,13 +218,28 @@ An interactive demo (stdlib `http.server` + a single HTML page) with five views:
 python -m web.server 8080     # or run in the foreground on a custom port
 ```
 
+The web layer keeps a clean **front/back split** (the reasoning core in
+`reasoning/` stays stdlib-only):
+
+```
+web/
+  server.py        FastAPI app — routing only
+  services.py      backend logic (recommenders, chat engine, API payloads)
+  chat.py          chat orchestration (read -> reason -> reply)
+  prompts.py       chat prompt templates
+  static/
+    index.html     structure only
+    css/styles.css
+    js/            config · api · graph · kg · recommend · meta · chat · main
+```
+
 The LLM judgment toggle (Bedrock Claude, see below) is enabled automatically
 when credentials are available; otherwise it runs the deterministic pipeline.
 
-> Graph rendering loads cytoscape.js + vis-network + marked from a CDN, so the
-> browser needs internet the first time. The Python backend has no third-party
-> dependency beyond `boto3`, which is only needed for the LLM steps (judgment
-> and chat).
+> The front end loads cytoscape.js + vis-network + marked from a CDN, so the
+> browser needs internet the first time. The backend needs `fastapi` + `uvicorn`
+> (web layer) and `boto3` (the LLM steps); the reasoning engine itself needs
+> nothing.
 
 ### Chat
 

@@ -3,8 +3,14 @@
 # No third-party runtime dependencies — `python example.py` needs nothing below.
 
 # --- Optional: LLM hooks at runtime ---
-# boto3:       Bedrock Claude recommender hooks (reasoning/llm.py)
+# boto3:       Bedrock Claude recommender hooks (reasoning/llm.py) + chat
 boto3
+
+# --- Optional: the web UI (web/) ---
+# The reasoning core stays stdlib-only; only the web layer uses a framework.
+# fastapi + uvicorn:  the API server (web/server.py); chat streams NDJSON.
+fastapi
+uvicorn
 
 # --- Build-time only: the kg_build/ pipelines (not needed to run the recommender) ---
 # PyPDF2:      KG1 — split the PAHO guide PDF (kg_build/kg1_clinical/extract_kg.py)

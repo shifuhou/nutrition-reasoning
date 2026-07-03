@@ -1,0 +1,112 @@
+/* Chat controller. Streams NDJSON from /api/chat via NR.Api.chatStream and
+   renders bubbles; recommendation events feed the reasoning graph and the
+   profile is mirrored into the manual form. Conversation persists locally. */
+NR.Chat = (function () {
+  const { $ } = NR;
+  const KEY = "nr_chat";
+  let messages = [], profile = {}, busy = false, available = true;
+
+  const logEl = () => $("chatlog");
+  const scroll = () => { logEl().scrollTop = logEl().scrollHeight; };
+  const esc = (s) => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
+  const md = (s) => { try { return marked.parse(s || "", { gfm: true, breaks: true }); } catch (e) { return esc(s); } };
+
+  function save() { try { localStorage.setItem(KEY, JSON.stringify({ messages, profile })); } catch (e) {} }
+  function load() {
+    try { const d = JSON.parse(localStorage.getItem(KEY) || "{}"); messages = d.messages || []; profile = d.profile || {}; }
+    catch (e) { messages = []; profile = {}; }
+  }
+
+  function bubble(cls, html) {
+    const el = document.createElement("div");
+    el.className = "msg " + cls; el.innerHTML = html;
+    logEl().appendChild(el); scroll();
+    return el;
+  }
+
+  function greeting() {
+    bubble("bot", md("👋 Hi! Tell me about the patient — age, diagnosis, symptoms, and "
+      + "what they like to eat — and I'll suggest recipes **with the reasoning** behind them.\n\n"
+      + "_e.g. “Mi hija de 6 años con leucemia tiene náuseas y mucositis, le gusta el arroz.”_"));
+  }
+  function renderHistory() {
+    logEl().innerHTML = "";
+    if (!messages.length) { greeting(); return; }
+    messages.forEach((m) => bubble(m.role === "user" ? "user" : "bot",
+      m.role === "user" ? esc(m.content) : md(m.content)));
+  }
+
+  // Compact recipe cards inside a bot bubble; click jumps to the reasoning graph.
+  function recCards(data) {
+    const wrap = document.createElement("div"); wrap.className = "reccards";
+    (data.recommendations || []).slice(0, 5).forEach((r) => {
+      const p = (r.top_paths && r.top_paths[0]) ? r.top_paths[0].nodes : [];
+      const why = p.slice(1, -1).map((n) => n.label).join(" › ");
+      const c = document.createElement("div"); c.className = "reccard";
+      c.innerHTML = `<span class="badge">${r.score}</span><span>${esc(r.recipe_name)}</span>`
+        + (why ? `<span class="rc-why">${esc(why)}</span>` : "");
+      c.onclick = () => { NR.Graph.isolate(r); NR.switchToTab("graph"); };
+      wrap.appendChild(c);
+    });
+    return wrap;
+  }
+  function seeGraphBtn() {
+    const b = document.createElement("button"); b.className = "seegraph";
+    b.textContent = "🔎 See reasoning graph"; b.onclick = () => NR.switchToTab("graph");
+    return b;
+  }
+
+  function setBusy(b) { busy = b; $("chatsend").disabled = b; $("chatinput").disabled = b || !available; }
+
+  async function send() {
+    if (busy || !available) return;
+    const text = $("chatinput").value.trim();
+    if (!text) return;
+    $("chatinput").value = ""; autoGrow();
+    messages.push({ role: "user", content: text }); bubble("user", esc(text)); save();
+    setBusy(true);
+    const status = bubble("status", '<span class="dots"><i></i><i></i><i></i></span><span class="stx">Thinking…</span>');
+    let recs = null;
+
+    const on = (ev) => {
+      if (ev.type === "status") { status.querySelector(".stx").textContent = ev.text; scroll(); }
+      else if (ev.type === "profile") { profile = ev.profile; NR.Recommend.syncForm(profile); save(); }
+      else if (ev.type === "recommendations") { recs = ev.data; NR.Graph.render(ev.data); }
+      else if (ev.type === "message") {
+        messages.push({ role: "assistant", content: ev.text }); save();
+        const b = bubble("bot", md(ev.text));
+        if (recs && (recs.recommendations || []).length) { b.appendChild(recCards(recs)); b.appendChild(seeGraphBtn()); }
+      }
+      else if (ev.type === "error") { bubble("error", esc(ev.text)); }
+    };
+
+    try {
+      await NR.Api.chatStream({ messages, profile, use_llm: $("llm").checked }, on);
+    } catch (e) { on({ type: "error", text: e.message }); }
+    finally { status.remove(); setBusy(false); $("chatinput").focus(); }
+  }
+
+  function autoGrow() {
+    const t = $("chatinput"); t.style.height = "auto";
+    t.style.height = Math.min(t.scrollHeight, 150) + "px";
+  }
+
+  function setAvailable(a) {
+    available = a;
+    if (!a) {
+      $("chatinput").disabled = true; $("chatsend").disabled = true;
+      $("chatinput").placeholder = "Chat needs Bedrock credentials in .env";
+    }
+  }
+
+  function init() {
+    load(); renderHistory();
+    $("chatsend").onclick = send;
+    $("chatinput").addEventListener("input", autoGrow);
+    $("chatinput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+    });
+  }
+
+  return { init, setAvailable };
+})();

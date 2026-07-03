@@ -173,9 +173,11 @@ reasoning paths that produced it.
   behaviour.
 - **Build-time tooling:** `pdfplumber` + `pandas` (recipe extraction), `PyPDF2`
   (clinical-PDF chunking).
-- **Web UI:** stdlib `http.server` + a single HTML page (cytoscape.js / vis-network
-  for graph rendering) — lets you enter a profile, run the recommender, and explore
-  the reasoning paths and the knowledge graph interactively.
+- **Web UI:** a **FastAPI** JSON/NDJSON API (`web/server.py` + `web/services.py`)
+  with a static front end (`web/static/`, cytoscape.js / vis-network / marked) —
+  a chat assistant plus tabs to run the recommender and explore the reasoning
+  paths and the knowledge graph interactively. The reasoning core stays
+  stdlib-only; only the web layer uses a framework.
 
 ## 9. Repository structure
 
