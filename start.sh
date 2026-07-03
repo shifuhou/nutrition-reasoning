@@ -5,13 +5,13 @@
 set -uo pipefail
 
 ################################
-# 可改参数
+# Configurable
 ################################
-WEB_PORT="${WEB_PORT:-39247}"        # 偏僻端口,避免和常见服务撞
-WEB_HOST="${WEB_HOST:-127.0.0.1}"    # 只绑本机,不对外暴露
+WEB_PORT="${WEB_PORT:-39247}"        # uncommon port, avoids clashing with common services
+WEB_HOST="${WEB_HOST:-127.0.0.1}"    # bind localhost only, not exposed externally
 
 ################################
-# 内部变量
+# Internal
 ################################
 BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
 LOGDIR="$BASE_DIR/logs"
@@ -20,19 +20,19 @@ PIDFILE="$BASE_DIR/web_${WEB_PORT}.pid"
 mkdir -p "$LOGDIR"
 
 echo "==================================================="
-echo " 启动 Nutrition Reasoning Web UI"
+echo " Starting Nutrition Reasoning Web UI"
 echo "==================================================="
 
-# 已在运行?
+# Already running?
 if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-  echo "[start] 已在运行 (PID $(cat "$PIDFILE")) -> http://127.0.0.1:$WEB_PORT"
+  echo "[start] already running (PID $(cat "$PIDFILE")) -> http://127.0.0.1:$WEB_PORT"
   exit 0
 fi
 
-# 端口被别的进程占用?
+# Port already taken by another process?
 INUSE="$(ss -ltnp 2>/dev/null | grep ":$WEB_PORT " | head -1)"
 if [ -n "$INUSE" ]; then
-  echo "[start] ⚠️  端口 $WEB_PORT 已被占用,先 ./stop.sh 或换 WEB_PORT。"
+  echo "[start] WARNING: port $WEB_PORT is already in use; run ./stop.sh or change WEB_PORT."
   echo "        $INUSE"
   exit 1
 fi
@@ -43,16 +43,16 @@ WEB_PORT="$WEB_PORT" WEB_HOST="$WEB_HOST" \
 PID=$!
 echo "$PID" > "$PIDFILE"
 
-# 等它起来(最多 ~30s,首次要构建图)
+# Wait for it to come up (~30s max; the first run builds the graph).
 for i in $(seq 1 60); do
   if grep -q "serving on" "$LOGFILE" 2>/dev/null; then break; fi
   if ! kill -0 "$PID" 2>/dev/null; then
-    echo "[start] ❌ 进程退出了,看日志:"; tail -n 20 "$LOGFILE"; rm -f "$PIDFILE"; exit 1
+    echo "[start] FAILED: process exited, see log:"; tail -n 20 "$LOGFILE"; rm -f "$PIDFILE"; exit 1
   fi
   sleep 0.5
 done
 
-echo "[start] ✅ 已启动 (PID $PID)"
-echo "[start]    地址:   http://127.0.0.1:$WEB_PORT"
-echo "[start]    日志:   $LOGFILE"
-echo "[start]    停止:   ./stop.sh"
+echo "[start] OK, started (PID $PID)"
+echo "[start]    URL:   http://127.0.0.1:$WEB_PORT"
+echo "[start]    log:   $LOGFILE"
+echo "[start]    stop:  ./stop.sh"

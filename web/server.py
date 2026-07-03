@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from reasoning import Recommender, get_graph
 from reasoning.recommender import EDGE_WEIGHT, META_PATHS
+from .chat import ChatEngine
 
 _HERE = pathlib.Path(__file__).resolve().parent
 _INDEX = _HERE / "index.html"
@@ -66,6 +67,32 @@ def _llm() -> Recommender | None:
 
 
 # --------------------------------------------------------------------------
+# Chat engine (lazy; shares the recommenders above)
+# --------------------------------------------------------------------------
+_chat_engine: ChatEngine | None = None
+_chat_tried = False
+
+
+def _chat_recommend(profile: dict, intent_symptoms: list, use_llm: bool):
+    """The recommend function the chat engine calls (LLM judge optional)."""
+    rec = (_llm() if use_llm else None) or _deterministic()
+    return rec.recommend(profile, intent_symptoms=intent_symptoms or [])
+
+
+def _chat() -> ChatEngine | None:
+    """Build the chat engine backed by Bedrock Claude, or None if unavailable."""
+    global _chat_engine, _chat_tried
+    if not _chat_tried:
+        _chat_tried = True
+        try:
+            from reasoning.llm import BedrockClaude
+            _chat_engine = ChatEngine(BedrockClaude(), _chat_recommend)
+        except Exception as e:  # pragma: no cover - defensive
+            print(f"[web] chat unavailable: {e}")
+    return _chat_engine
+
+
+# --------------------------------------------------------------------------
 # Payload builders
 # --------------------------------------------------------------------------
 def _schema_payload() -> dict:
@@ -80,6 +107,7 @@ def _schema_payload() -> dict:
         "edge_weights": EDGE_WEIGHT,
         "meta_paths": meta_paths,
         "llm_available": _llm() is not None,
+        "chat_available": bool(_chat() and _chat().available),
     }
 
 
@@ -161,6 +189,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _stream_chat(self, body):
+        """Stream one chat turn as NDJSON (one JSON event per line). Never
+        raises: client disconnects and engine errors are swallowed so the
+        outer handler can't try to send a second response."""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+        def emit(ev):
+            self.wfile.write((json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            engine = _chat()
+            if engine is None or not engine.available:
+                emit({"type": "error", "text": "Chat needs Bedrock credentials (.env)."})
+                emit({"type": "done"})
+                return
+            for ev in engine.respond(
+                body.get("messages") or [],
+                body.get("profile") or {},
+                use_llm_judge=bool(body.get("use_llm")),
+            ):
+                emit(ev)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # client navigated away mid-stream
+        except Exception as e:  # pragma: no cover - defensive
+            try:
+                emit({"type": "error", "text": str(e)})
+                emit({"type": "done"})
+            except Exception:
+                pass
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         try:
@@ -183,6 +247,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if path == "/api/recommend":
                 self._send_json(_recommend_payload(body))
+            elif path == "/api/chat":
+                self._stream_chat(body)   # manages its own (streaming) response
             else:
                 self._send_json({"error": "not found"}, status=404)
         except Exception as e:
@@ -201,6 +267,7 @@ def main():
     _deterministic().recommend(
         {"basic_info": {}, "medical_info": {}, "dietary_info": {}}, intent_symptoms=[])
     print(f"[web] LLM hooks: {'available' if _llm() is not None else 'unavailable (deterministic only)'}")
+    print(f"[web] chat: {'available' if (_chat() and _chat().available) else 'unavailable (needs .env)'}")
     srv = ThreadingHTTPServer((host, port), Handler)
     shown = "127.0.0.1" if host in ("0.0.0.0", "") else host
     print(f"[web] serving on {host}:{port}  ->  http://{shown}:{port}  (Ctrl-C to stop)")

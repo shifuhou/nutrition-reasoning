@@ -203,23 +203,45 @@ python example.py
 
 ## Web UI
 
-An interactive demo (stdlib `http.server` + a single HTML page) lets you enter a
-patient profile, run the recommender, and visualize the reasoning paths over the
-clinical KG. Four views: ranked **Recommendations**, an interactive **Reasoning
-graph** (click a recipe to isolate its paths), the **Meta-path** templates +
-edge-weight table, and a **KG explorer** of the clinical graph.
+An interactive demo (stdlib `http.server` + a single HTML page) with five views:
+
+- **Chat** — a natural-language assistant (see below).
+- **Recommendations** — enter a patient profile and run the recommender.
+- **Reasoning graph** — the paths behind the current result (vis-network, LR
+  layout); click a recipe to isolate its paths.
+- **Meta-paths** — the Patient→Recipe templates + edge-weight table.
+- **KG explorer** — the clinical graph (toggle recipe / clinical layers).
 
 ```bash
-python -m web.server          # http://127.0.0.1:8000
-python -m web.server 8080     # custom port
+./start.sh                    # background, http://127.0.0.1:39247
+python -m web.server 8080     # or run in the foreground on a custom port
 ```
 
 The LLM judgment toggle (Bedrock Claude, see below) is enabled automatically
 when credentials are available; otherwise it runs the deterministic pipeline.
 
-> Graph rendering loads cytoscape.js + vis-network from a CDN, so the browser
-> needs internet the first time. The Python backend has no third-party dependency
-> beyond `boto3`, which is only needed for the LLM judgment.
+> Graph rendering loads cytoscape.js + vis-network + marked from a CDN, so the
+> browser needs internet the first time. The Python backend has no third-party
+> dependency beyond `boto3`, which is only needed for the LLM steps (judgment
+> and chat).
+
+### Chat
+
+The **Chat** tab is a small conversational front-end over the same engine. One
+turn runs three steps (`web/chat.py`):
+
+1. **read** — an LLM call turns the running conversation into a structured
+   patient profile and an intent (`recommend` or `general`);
+2. **reason** — for a `recommend` intent, the deterministic meta-path engine
+   produces ranked recipes with their reasoning paths;
+3. **reply** — a second LLM call writes a warm, grounded answer.
+
+The server streams these as **NDJSON** events (`status` / `profile` /
+`recommendations` / `message`) from `POST /api/chat`, so the UI shows progress
+live, mirrors the extracted profile into the manual form, renders recipe cards,
+and lights up the **Reasoning graph** tab with the same recommendations. Chat
+needs Bedrock credentials; without them the tab is disabled and the deterministic
+tabs still work. Conversation + profile persist in the browser's localStorage.
 
 ### LLM hooks (Bedrock Claude)
 
