@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nutrition Reasoning · Chat, KG & Meta-paths</title>
+<link rel="stylesheet" href="/static/css/styles.css" />
+
+<!-- Third-party libraries (CDN) -->
+<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<script src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+
+<!-- App modules (order matters: config first, main last) -->
+<script defer src="/static/js/config.js"></script>
+<script defer src="/static/js/api.js"></script>
+<script defer src="/static/js/graph.js"></script>
+<script defer src="/static/js/kg.js"></script>
+<script defer src="/static/js/recommend.js"></script>
+<script defer src="/static/js/meta.js"></script>
+<script defer src="/static/js/chat.js"></script>
+<script defer src="/static/js/main.js"></script>
+</head>
+<body>
+<header>
+  <h1>🧬 Nutrition Reasoning</h1>
+  <span class="sub">meta-path beam search over a pediatric-oncology clinical KG</span>
+  <div class="llm-toggle">
+    <span id="llmLabel">LLM gate/select</span>
+    <label class="switch"><input type="checkbox" id="llm"><span class="slider"></span></label>
+  </div>
+</header>
+<main>
+  <aside>
+    <h2>Patient profile</h2>
+    <div class="row">
+      <div><label class="f">Age</label><input id="age" value="6"></div>
+      <div><label class="f">Weight (kg)</label><input id="weight" value="16"></div>
+    </div>
+    <label class="f">Sex</label>
+    <select id="sex"><option value="female">female</option><option value="male">male</option></select>
+    <label class="f">Diagnosis</label>
+    <input id="diagnosis" value="Leucemia">
+    <label class="f">Treatment</label>
+    <input id="treatment" value="Quimioterapia">
+    <label class="f">Symptoms (comma-separated)</label>
+    <textarea id="symptoms">náuseas, mucositis</textarea>
+    <h2>Diet</h2>
+    <label class="f">Likes</label><input id="likes" value="arroz">
+    <label class="f">Dislikes</label><input id="dislikes" value="">
+    <label class="f">Allergies</label><input id="allergies" value="">
+    <button class="primary" id="run">Recommend</button>
+    <button class="ghost" id="ex2">↺ Load example: bajo peso + diarrea</button>
+  </aside>
+
+  <section class="content">
+    <div class="tabs">
+      <div class="tab active" data-pane="chat">💬 Chat</div>
+      <div class="tab" data-pane="recs">Recommendations</div>
+      <div class="tab" data-pane="graph">Reasoning graph</div>
+      <div class="tab" data-pane="metap">Meta-paths</div>
+      <div class="tab" data-pane="kg">KG explorer</div>
+    </div>
+
+    <div class="pane chat active" id="pane-chat">
+      <div id="chatlog"></div>
+      <div id="chatbar">
+        <textarea id="chatinput" rows="1"
+          placeholder="Describe the patient and ask what they can eat…"></textarea>
+        <button id="chatsend">Send</button>
+      </div>
+    </div>
+
+    <div class="pane" id="pane-recs">
+      <div id="recs"><div class="empty">Enter a profile and hit <b>Recommend</b>.</div></div>
+    </div>
+
+    <div class="pane graph" id="pane-graph">
+      <div class="toolbar">
+        <button id="fit">Fit</button>
+        <button id="showAll">Show all paths</button>
+      </div>
+      <div id="cy"></div>
+      <div class="legend" id="legend"></div>
+      <div class="hint">Click a recipe (left tab) to isolate its paths · drag nodes · scroll to zoom</div>
+    </div>
+
+    <div class="pane" id="pane-metap">
+      <div id="meta"><div class="empty">loading…</div></div>
+    </div>
+
+    <div class="pane graph" id="pane-kg">
+      <div class="toolbar">
+        <button id="kgFit">Fit</button>
+        <button id="kgRecipes">🍲 Recipe KG</button>
+        <button id="kgClinical">🩺 Clinical KG</button>
+      </div>
+      <div id="cyKg"></div>
+      <div class="legend" id="legendKg"></div>
+      <div class="hint">Toggle layers · the clinical KG is what meta-paths traverse; recipes attach via “contains”</div>
+    </div>
+  </section>
+</main>
+</body>
+</html>
