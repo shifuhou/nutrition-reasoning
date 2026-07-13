@@ -86,14 +86,15 @@ def _conversation_text(messages: list[Message], limit: int = 12) -> str:
 
 
 def _format_recommendations(result_json: dict, limit: int = 5) -> str:
-    """One line per recipe with its best reasoning chain, for the reply prompt."""
+    """One line per recipe with its best reasoning chain and price, for the reply prompt."""
     lines = []
     for r in result_json.get("recommendations", [])[:limit]:
         chain = ""
         paths = r.get("top_paths") or []
         if paths:
             chain = " -> ".join(n["label"] for n in paths[0].get("nodes", []))
-        lines.append(f"- {r['recipe_name']} (score {r['score']}): {chain}")
+        price = f", ~${r['price_mxn']:.2f} MXN" if r.get("price_mxn") is not None else ""
+        lines.append(f"- {r['recipe_name']} (score {r['score']}{price}): {chain}")
     return "\n".join(lines) or "(none)"
 
 

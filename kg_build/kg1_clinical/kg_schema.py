@@ -51,7 +51,9 @@ NODE_TYPES = {
     "FoodCategory": {
         "description": "General food categories or specific food items",
         "required_fields": ["id", "label", "type"],
-        "optional_fields": ["label_es", "food_group", "safety_notes"],
+        "optional_fields": ["label_es", "food_group", "safety_notes",
+                             "avg_price_mxn", "price_currency", "price_source",
+                             "price_brands", "price_store_chains"],
     },
     "Supplement": {
         "description": "Oral/enteral nutritional supplements and special products",
@@ -81,7 +83,8 @@ NODE_TYPES = {
     "Recipe": {
         "description": "Concrete recipe from the Mexican nutrition table (new_foods.pkl)",
         "required_fields": ["id", "label", "type"],
-        "optional_fields": ["label_es", "tipo_es", "main_ingredients", "cooking_methods", "seasonings", "recipe_index"],
+        "optional_fields": ["label_es", "tipo_es", "main_ingredients", "cooking_methods", "seasonings", "recipe_index",
+                             "price_mxn", "price_coverage", "price_includes_estimates", "price_store_chains"],
     },
     "ClinicalRationale": {
         "description": "Clinical mechanism node that explains WHY a symptom requires a particular constraint or food category. Sits between Symptom and Constraint/FoodCategory to surface the medical reasoning.",

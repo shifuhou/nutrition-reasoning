@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 
 from .unified_graph import Edge, PatientView, UnifiedGraph, get_graph, PATIENT_ID
 
@@ -164,6 +164,14 @@ _NODE_EXTRA_FIELDS = (
     "summary",
     "age",
     "sex",
+    "price_mxn",
+    "price_coverage",
+    "price_includes_estimates",
+    "avg_price_mxn",
+    "price_currency",
+    "price_source",
+    "price_brands",
+    "price_store_chains",
 )
 
 
@@ -209,6 +217,10 @@ class Recommendation:
     recipe_index: int | None
     score: int
     top_paths: list[Path]
+    price_mxn: float | None = None
+    price_coverage: float | None = None
+    price_includes_estimates: bool = False
+    price_store_chains: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -246,6 +258,10 @@ class RecommendResult:
                     "recipe_name": r.recipe_name,
                     "recipe_index": r.recipe_index,
                     "score": r.score,
+                    "price_mxn": r.price_mxn,
+                    "price_coverage": r.price_coverage,
+                    "price_includes_estimates": r.price_includes_estimates,
+                    "price_store_chains": r.price_store_chains,
                     "top_paths": [
                         {
                             "score": p.score,
@@ -625,6 +641,10 @@ class Recommender:
                 recipe_index=rnode.get("recipe_index"),
                 score=total,
                 top_paths=top,
+                price_mxn=rnode.get("price_mxn"),
+                price_coverage=rnode.get("price_coverage"),
+                price_includes_estimates=rnode.get("price_includes_estimates", False),
+                price_store_chains=rnode.get("price_store_chains") or [],
             ))
         scored.sort(key=lambda r: (-r.score, r.recipe_id))
         return scored
