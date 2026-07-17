@@ -10,3 +10,4 @@ logs/
 # Secrets — never commit
 .env
 keys.py
+.gstack/

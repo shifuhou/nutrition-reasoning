@@ -18,6 +18,7 @@ from typing import Iterator
 
 from reasoning import Recommender, get_graph
 from reasoning.recommender import EDGE_WEIGHT, META_PATHS
+from tools import ToolContext, registry as tool_registry
 
 from .chat import ChatEngine
 
@@ -132,6 +133,53 @@ def kg_payload(include_recipes: bool) -> dict:
 
     nodes = [n for n in nodes if n["id"] in connected]
     return {"nodes": nodes, "edges": edges}
+
+
+def tools_payload() -> dict:
+    """Descriptors used to build the per-recipe tools menu."""
+    return {"tools": tool_registry.descriptors()}
+
+
+def _resolve_recipe_node(recipe_id: str | None, recipe_index: int | None) -> dict | None:
+    """Resolve a recipe from the authoritative graph, preferring its id."""
+    g = get_graph()
+    if recipe_id:
+        node = g.node(recipe_id)
+        if node and node.get("type") == "Recipe":
+            return node
+    if recipe_index is not None:
+        node = g.node(f"recipe_{recipe_index}")
+        if node and node.get("type") == "Recipe":
+            return node
+        for node_id in g.recipe_ids:
+            node = g.node(node_id)
+            if node and node.get("recipe_index") == recipe_index:
+                return node
+    return None
+
+
+def tool_run_payload(name: str, *, recipe_id: str | None = None,
+                     recipe_index: int | None = None,
+                     patient_summary: str = "", params: dict | None = None) -> dict:
+    """Run a registered tool against a server-resolved recipe."""
+    if not name:
+        return {"error": "missing 'tool'"}
+    if tool_registry.get(name) is None:
+        return {"error": f"unknown tool: {name}"}
+    node = _resolve_recipe_node(recipe_id, recipe_index)
+    if node is None:
+        return {"error": "recipe not found"}
+    context = ToolContext(
+        recipe_id=node["id"],
+        recipe_name=node.get("label_es") or node.get("label") or node["id"],
+        recipe_index=node.get("recipe_index"),
+        main_ingredients=node.get("main_ingredients") or [],
+        seasonings=node.get("seasonings") or [],
+        tipo_es=node.get("tipo_es", ""),
+        patient_summary=patient_summary,
+        params=params or {},
+    )
+    return tool_registry.run(name, context).to_jsonable()
 
 
 def recommend_payload(profile: dict, intent_symptoms: list, use_llm: bool) -> dict:
