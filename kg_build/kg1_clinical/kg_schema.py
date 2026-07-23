@@ -51,9 +51,7 @@ NODE_TYPES = {
     "FoodCategory": {
         "description": "General food categories or specific food items",
         "required_fields": ["id", "label", "type"],
-        "optional_fields": ["label_es", "food_group", "safety_notes",
-                             "avg_price_mxn", "price_currency", "price_source",
-                             "price_brands", "price_store_chains"],
+        "optional_fields": ["label_es", "food_group", "safety_notes"],
     },
     "Supplement": {
         "description": "Oral/enteral nutritional supplements and special products",
@@ -83,13 +81,18 @@ NODE_TYPES = {
     "Recipe": {
         "description": "Concrete recipe from the Mexican nutrition table (new_foods.pkl)",
         "required_fields": ["id", "label", "type"],
-        "optional_fields": ["label_es", "tipo_es", "main_ingredients", "cooking_methods", "seasonings", "recipe_index",
-                             "price_mxn", "price_coverage", "price_includes_estimates", "price_store_chains"],
+        "optional_fields": ["label_es", "tipo_es", "main_ingredients", "cooking_methods", "seasonings", "recipe_index"],
     },
     "ClinicalRationale": {
         "description": "Clinical mechanism node that explains WHY a symptom requires a particular constraint or food category. Sits between Symptom and Constraint/FoodCategory to surface the medical reasoning.",
         "required_fields": ["id", "label", "type"],
         "optional_fields": ["label_es", "description"],
+    },
+    "Price": {
+        "description": "Grocery price data for a FoodCategory ingredient or aggregate price for a Recipe (kg_build/kg2_recipes/enrich_prices.py)",
+        "required_fields": ["id", "label", "type"],
+        "optional_fields": ["label_es", "amount_mxn", "currency", "source",
+                             "brands", "store_chains", "coverage", "includes_estimates"],
     },
 }
 
@@ -241,6 +244,14 @@ RELATIONSHIP_TYPES = {
         "description": "Clinical mechanism is addressed by adopting this dietary constraint or food strategy",
         "valid_source": ["ClinicalRationale"],
         "valid_target": ["Constraint", "FoodCategory", "NutrientGoal"],
+    },
+    # ------------------------------------------------------------
+    # Price linking relation
+    # ------------------------------------------------------------
+    "has_price": {
+        "description": "Food category or recipe has this price data node",
+        "valid_source": ["FoodCategory", "Recipe"],
+        "valid_target": ["Price"],
     },
 }
 

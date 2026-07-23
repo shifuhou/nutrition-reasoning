@@ -294,11 +294,20 @@ class UnifiedGraph:
                 "main_ingredients": main_ings,
                 "cooking_methods": r.get("cooking_methods") or [],
                 "seasonings": r.get("seasonings") or [],
-                "price_mxn": round(priced_total, 2) if priced_count > 0 else None,
-                "price_coverage": (priced_count / len(main_ings)) if main_ings else 0.0,
-                "price_includes_estimates": includes_estimates,
-                "price_store_chains": sorted(store_chains_union),
             })
+            price_id = f"price_{recipe_id}"
+            g._add_node({
+                "id": price_id,
+                "type": "Price",
+                "label": "Price",
+                "label_es": "Precio",
+                "amount_mxn": round(priced_total, 2) if priced_count > 0 else None,
+                "currency": "MXN",
+                "coverage": (priced_count / len(main_ings)) if main_ings else 0.0,
+                "includes_estimates": includes_estimates,
+                "store_chains": sorted(store_chains_union),
+            })
+            g._add_edge(recipe_id, price_id, "has_price")
             for ing_raw in main_ings:
                 fc_id = g._resolve_or_create_food(ing_raw)
                 if fc_id:
@@ -338,21 +347,29 @@ class UnifiedGraph:
         return auto_id
 
     def _attach_price(self, fc_id: str, ing_raw: str, ingredient_prices: dict) -> None:
-        """Attach a curated price subset onto a FoodCategory node. First non-empty
+        """Attach a Price node to a FoodCategory via has_price. First non-empty
         price wins — multiple raw ingredient strings can resolve to the same fc_id
         (see _resolve_or_create_food's fuzzy substring match), so later resolutions
         to an already-priced node are no-ops rather than overwriting."""
         node = self.nodes.get(fc_id)
-        if node is None or "avg_price_mxn" in node:
+        if node is None or any(e.relation == "has_price" for e in self._out.get(fc_id, [])):
             return
         rec = ingredient_prices.get(ing_raw)
         if not rec or rec.get("source") not in ("qqp_bulk", "llm_estimate") or rec.get("avg_price") is None:
             return
-        node["avg_price_mxn"] = rec["avg_price"]
-        node["price_currency"] = rec.get("currency", "MXN")
-        node["price_source"] = rec["source"]
-        node["price_brands"] = rec.get("brands") or []
-        node["price_store_chains"] = rec.get("store_chains") or []
+        price_id = f"price_{fc_id}"
+        self._add_node({
+            "id": price_id,
+            "type": "Price",
+            "label": "Price",
+            "label_es": "Precio",
+            "amount_mxn": rec["avg_price"],
+            "currency": rec.get("currency", "MXN"),
+            "source": rec["source"],
+            "brands": rec.get("brands") or [],
+            "store_chains": rec.get("store_chains") or [],
+        })
+        self._add_edge(fc_id, price_id, "has_price")
 
     # -------- read-only API used by recommender / overlay --------
     def outgoing(self, nid: str) -> list[Edge]:
