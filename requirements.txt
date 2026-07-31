@@ -16,6 +16,9 @@ uvicorn
 # PyPDF2:      KG1 — split the PAHO guide PDF (kg_build/kg1_clinical/extract_kg.py)
 # pdfplumber:  KG2 — parse TABLAS_ALIMENTOS.pdf (kg_build/kg2_recipes/build_dataset.py)
 # pandas:      KG2 — reshape the extracted food rows (build_dataset.py)
+# enrich_prices.py: stdlib only (urllib/csv) — no new pip dependency, but needs a
+#   system RAR tool on PATH to read PROFECO's open-data archive: bsdtar (ships with
+#   macOS/BSD; `apt install libarchive-tools` on Debian/Ubuntu) or unar (brew install unar)
 PyPDF2
 pdfplumber
 pandas

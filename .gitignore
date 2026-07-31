@@ -7,6 +7,9 @@ __pycache__/
 logs/
 *.pid
 
+# Regenerable download cache (kg_build/kg2_recipes/enrich_prices.py)
+qqp_archive_cache/
+
 # Secrets — never commit
 .env
 keys.py

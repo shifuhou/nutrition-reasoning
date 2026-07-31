@@ -55,11 +55,14 @@ section.content{flex:1;display:flex;flex-direction:column;min-width:0}
 .rec.sel{border-color:var(--accent2);box-shadow:0 0 0 1px var(--accent2)}
 .rec .top{display:flex;align-items:center;gap:10px}
 .badge{background:var(--accent2);color:#fff;font-weight:700;border-radius:6px;padding:2px 8px;font-size:13px;min-width:34px;text-align:center}
+.badge.price{background:var(--accent)}
 .rec .name{font-weight:600;font-size:15px}
+.chains{font-size:11px;color:var(--muted);margin-top:4px}
 .path{margin-top:8px;font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:4px;line-height:1.7}
 .chip{background:var(--panel2);border:1px solid var(--line);border-radius:20px;padding:2px 9px;white-space:nowrap}
 .chip .ty{font-size:10px;opacity:.65;margin-left:4px}
 .arrow{color:#55617180;font-size:11px}
+.branch{font-size:10px;color:var(--muted);opacity:.75;margin-left:2px}
 .pscore{color:var(--accent2);font-weight:700;margin-right:2px}
 .blocked{margin-top:18px}
 .blocked .rec{border-color:#e3b0ac;background:#fdf3f2;cursor:default}

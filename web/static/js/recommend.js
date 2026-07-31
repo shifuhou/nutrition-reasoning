@@ -47,10 +47,22 @@ NR.Recommend = (function () {
     $("recs").innerHTML = `<div class="empty" style="color:#e57373">Error: ${msg}</div>`;
   }
 
-  function chainHtml(nodes) {
-    return nodes.map((n, i) => {
+  // Price is a branch off FoodCategory (has_price edge), not a step in the
+  // main chain, so it renders as a small badge attached to its FoodCategory
+  // chip instead of its own arrow-connected chip between FoodCategory and
+  // whatever comes next (e.g. Recipe).
+  function chainHtml(nodes, edges) {
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const priceOf = new Map();
+    (edges || []).forEach((e) => { if (e.relation === "has_price") priceOf.set(e.source, e.target); });
+    const priceIds = new Set(priceOf.values());
+
+    return nodes.filter((n) => !priceIds.has(n.id)).map((n, i) => {
       const c = colorOf(n.type);
-      const chip = `<span class="chip" style="border-color:${c}55"><span style="color:${c}">${n.label}</span><span class="ty">${n.type}</span></span>`;
+      let chip = `<span class="chip" style="border-color:${c}55"><span style="color:${c}">${n.label}</span><span class="ty">${n.type}</span></span>`;
+      const priceId = priceOf.get(n.id);
+      const priceNode = priceId && byId.get(priceId);
+      if (priceNode) chip += `<span class="branch">＋${priceNode.label}</span>`;
       return i ? `<span class="arrow">▶</span>${chip}` : chip;
     }).join("");
   }
@@ -62,9 +74,15 @@ NR.Recommend = (function () {
       + ` · <span style="color:${d.llm_active ? "#1abc9c" : "#8b98a8"}">LLM ${d.llm_active ? "active" : "off"}</span></div>`;
     if (!d.recommendations.length) h += `<div class="empty">No recipes matched. Try other symptoms/likes.</div>`;
     d.recommendations.forEach((r, i) => {
+      const priceBadge = r.price_mxn != null
+        ? `<span class="badge price" title="${Math.round((r.price_coverage || 0) * 100)}% de ingredientes con precio${r.price_includes_estimates ? " (incl. estimaciones)" : ""}">$${r.price_mxn.toFixed(2)} MXN</span>`
+        : "";
+      const chainsLine = r.price_store_chains && r.price_store_chains.length
+        ? `<div class="chains">Dónde comprar: ${r.price_store_chains.join(", ")}</div>`
+        : "";
       h += `<div class="rec" data-i="${i}"><div class="top"><span class="badge">${r.score}</span>`
-        + `<span class="name">${r.recipe_name}</span></div>`;
-      r.top_paths.forEach((p) => { h += `<div class="path"><span class="pscore">${p.score}</span>${chainHtml(p.nodes)}</div>`; });
+        + `${priceBadge}<span class="name">${r.recipe_name}</span></div>${chainsLine}`;
+      r.top_paths.forEach((p) => { h += `<div class="path"><span class="pscore">${p.score}</span>${chainHtml(p.nodes, p.edges)}</div>`; });
       h += `</div>`;
     });
     if (d.blocked.length) {

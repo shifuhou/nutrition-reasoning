@@ -66,9 +66,10 @@ Recommended recipes with their reasoning (Patient -> ... -> Recipe):
 
 Write a short reply (2-4 sentences plus a compact bullet list of the top
 recipes). For each recipe, give the one-line reason drawn from its reasoning
-chain (e.g. "gentle on a sore mouth", "bland for nausea"). Warm and practical,
-light use of emoji, Markdown. Reply in the user's language. Do not add safety
-disclaimers unless the user asks about safety.
+chain (e.g. "gentle on a sore mouth", "bland for nausea"), and mention its
+approximate price in MXN if one is given. Warm and practical, light use of
+emoji, Markdown. Reply in the user's language. Do not add safety disclaimers
+unless the user asks about safety.
 """
 
 # ---------------------------------------------------------------------------

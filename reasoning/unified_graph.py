@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 _RECIPES_PATH = os.path.join(_PROJECT_ROOT, "new_foods.pkl")
+_INGREDIENT_PRICES_PATH = os.path.join(_PROJECT_ROOT, "ingredient_prices.pkl")
 
 _WHO_DATA: dict | None = None
 _WHO_PATH = os.path.join(_PROJECT_ROOT, "static", "data", "who", "growth_data.json")
@@ -238,7 +239,7 @@ class UnifiedGraph:
 
     # -------- builder --------
     @classmethod
-    def build(cls, recipes_path: str = _RECIPES_PATH) -> "UnifiedGraph":
+    def build(cls, recipes_path: str = _RECIPES_PATH, prices_path: str = _INGREDIENT_PRICES_PATH) -> "UnifiedGraph":
         g = cls()
         # 1) Clinical KG
         for n in CLINICAL_GRAPH["nodes"]:
@@ -257,10 +258,32 @@ class UnifiedGraph:
             logger.warning(f"recipes file not found at {recipes_path}; building graph without recipes")
             recipes = []
 
+        # 2a) Ingredient prices (kg_build/kg2_recipes/enrich_prices.py output). Optional —
+        # a graph with no price data still builds fine, just without price fields.
+        try:
+            with open(prices_path, "rb") as f:
+                ingredient_prices = pickle.load(f)
+        except FileNotFoundError:
+            logger.warning(f"ingredient prices file not found at {prices_path}; building graph without price data")
+            ingredient_prices = {}
+
         auto_ingredients_created = 0
         for idx, r in enumerate(recipes):
             recipe_id = f"recipe_{idx}"
             label = r.get("desc_es") or r.get("desc_en") or f"recipe {idx}"
+            main_ings = r.get("main_ingredients") or []
+
+            priced_total, priced_count, includes_estimates = 0.0, 0, False
+            store_chains_union: set[str] = set()
+            for ing_raw in main_ings:
+                rec = ingredient_prices.get(ing_raw)
+                if rec and rec.get("source") in ("qqp_bulk", "llm_estimate") and rec.get("avg_price") is not None:
+                    priced_total += rec["avg_price"]
+                    priced_count += 1
+                    if rec["source"] == "llm_estimate":
+                        includes_estimates = True
+                    store_chains_union.update(rec.get("store_chains") or [])
+
             g._add_node({
                 "id": recipe_id,
                 "type": "Recipe",
@@ -268,15 +291,29 @@ class UnifiedGraph:
                 "label_es": r.get("desc_es") or label,
                 "tipo_es": r.get("tipo_es", ""),
                 "recipe_index": idx,
-                "main_ingredients": r.get("main_ingredients") or [],
+                "main_ingredients": main_ings,
                 "cooking_methods": r.get("cooking_methods") or [],
                 "seasonings": r.get("seasonings") or [],
             })
-            for ing_raw in (r.get("main_ingredients") or []):
+            price_id = f"price_{recipe_id}"
+            g._add_node({
+                "id": price_id,
+                "type": "Price",
+                "label": "Price",
+                "label_es": "Precio",
+                "amount_mxn": round(priced_total, 2) if priced_count > 0 else None,
+                "currency": "MXN",
+                "coverage": (priced_count / len(main_ings)) if main_ings else 0.0,
+                "includes_estimates": includes_estimates,
+                "store_chains": sorted(store_chains_union),
+            })
+            g._add_edge(recipe_id, price_id, "has_price")
+            for ing_raw in main_ings:
                 fc_id = g._resolve_or_create_food(ing_raw)
                 if fc_id:
                     g._add_edge(recipe_id, fc_id, "contains")
                     auto_ingredients_created += int(fc_id.startswith("auto_"))
+                    g._attach_price(fc_id, ing_raw, ingredient_prices)
 
         logger.info(
             f"UnifiedGraph built: {clinical_node_count} clinical nodes + "
@@ -308,6 +345,31 @@ class UnifiedGraph:
                 "label_es": raw_name,
             })
         return auto_id
+
+    def _attach_price(self, fc_id: str, ing_raw: str, ingredient_prices: dict) -> None:
+        """Attach a Price node to a FoodCategory via has_price. First non-empty
+        price wins — multiple raw ingredient strings can resolve to the same fc_id
+        (see _resolve_or_create_food's fuzzy substring match), so later resolutions
+        to an already-priced node are no-ops rather than overwriting."""
+        node = self.nodes.get(fc_id)
+        if node is None or any(e.relation == "has_price" for e in self._out.get(fc_id, [])):
+            return
+        rec = ingredient_prices.get(ing_raw)
+        if not rec or rec.get("source") not in ("qqp_bulk", "llm_estimate") or rec.get("avg_price") is None:
+            return
+        price_id = f"price_{fc_id}"
+        self._add_node({
+            "id": price_id,
+            "type": "Price",
+            "label": "Price",
+            "label_es": "Precio",
+            "amount_mxn": rec["avg_price"],
+            "currency": rec.get("currency", "MXN"),
+            "source": rec["source"],
+            "brands": rec.get("brands") or [],
+            "store_chains": rec.get("store_chains") or [],
+        })
+        self._add_edge(fc_id, price_id, "has_price")
 
     # -------- read-only API used by recommender / overlay --------
     def outgoing(self, nid: str) -> list[Edge]:
@@ -503,11 +565,11 @@ class PatientView:
 _singleton: UnifiedGraph | None = None
 
 
-def get_graph(recipes_path: str = _RECIPES_PATH) -> UnifiedGraph:
+def get_graph(recipes_path: str = _RECIPES_PATH, prices_path: str = _INGREDIENT_PRICES_PATH) -> UnifiedGraph:
     """Return cached unified graph, building on first call."""
     global _singleton
     if _singleton is None:
-        _singleton = UnifiedGraph.build(recipes_path)
+        _singleton = UnifiedGraph.build(recipes_path, prices_path)
     return _singleton
 
 

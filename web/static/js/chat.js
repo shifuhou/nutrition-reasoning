@@ -42,8 +42,11 @@ NR.Chat = (function () {
     (data.recommendations || []).slice(0, 5).forEach((r) => {
       const p = (r.top_paths && r.top_paths[0]) ? r.top_paths[0].nodes : [];
       const why = p.slice(1, -1).map((n) => n.label).join(" › ");
+      const priceBadge = r.price_mxn != null
+        ? `<span class="badge price" title="${Math.round((r.price_coverage || 0) * 100)}% de ingredientes con precio${r.price_includes_estimates ? " (incl. estimaciones)" : ""}">$${r.price_mxn.toFixed(2)} MXN</span>`
+        : "";
       const c = document.createElement("div"); c.className = "reccard";
-      c.innerHTML = `<span class="badge">${r.score}</span><span>${esc(r.recipe_name)}</span>`
+      c.innerHTML = `<span class="badge">${r.score}</span>${priceBadge}<span>${esc(r.recipe_name)}</span>`
         + (why ? `<span class="rc-why">${esc(why)}</span>` : "");
       c.onclick = () => { NR.Graph.isolate(r); NR.switchToTab("graph"); };
       wrap.appendChild(c);
