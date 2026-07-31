@@ -4,15 +4,16 @@ Run from the repo root:  python example.py
 """
 
 from reasoning import Recommender
-from reasoning.llm import make_bedrock_hooks
+from reasoning.llm import make_llm_hooks
 
 
 def main():
-    # Wire Bedrock Claude hooks (creds from gitignored .env). If Bedrock is
-    # unreachable, make_bedrock_hooks() returns (None, None) and the Recommender
+    # Wire the configured LLM provider's hooks (Bedrock by default, or
+    # LLM_PROVIDER=deepseek; creds from gitignored .env). If the provider is
+    # unreachable, make_llm_hooks() returns (None, None) and the Recommender
     # transparently falls back to its deterministic pipeline.
-    gate, judge = make_bedrock_hooks()  # judge runs at the final step; gate off by default
-    print(f"LLM judgment: {'ON (Bedrock Claude)' if judge else 'OFF (deterministic)'}\n")
+    gate, judge = make_llm_hooks()  # judge runs at the final step; gate off by default
+    print(f"LLM judgment: {'ON' if judge else 'OFF (deterministic)'}\n")
     rec = Recommender(llm_gate=gate, llm_select=judge)
 
     profile = {

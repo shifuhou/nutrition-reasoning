@@ -64,6 +64,11 @@
 
     <div class="pane chat active" id="pane-chat">
       <div id="chatlog"></div>
+      <div id="retrydemo">
+        <span>🧪 Harness retry demo (no credentials needed):</span>
+        <button id="retrydemo-recover" title="Scripted model fails once, then recovers">Simulate recoverable failure</button>
+        <button id="retrydemo-exhaust" title="Scripted model never returns valid JSON">Simulate persistent failure</button>
+      </div>
       <div id="chatbar">
         <textarea id="chatinput" rows="1"
           placeholder="Describe the patient and ask what they can eat…"></textarea>

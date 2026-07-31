@@ -9,6 +9,8 @@ Thin routing only — all logic lives in ``services.py`` (backend) and
     GET  /api/kg               -> clinical graph {nodes, edges}
     POST /api/recommend        -> ranked recipes + reasoning paths (JSON)
     POST /api/chat             -> one chat turn, streamed as NDJSON
+    POST /api/debug/retry-demo -> credential-free demo of the structured-
+                                  output retry mechanism, streamed as NDJSON
 
 Run from the repo root:
 
@@ -48,6 +50,10 @@ class ChatRequest(BaseModel):
     use_llm: bool = False
 
 
+class RetryDemoRequest(BaseModel):
+    scenario: str = "recover"  # "recover" | "exhaust"
+
+
 # ---- routes --------------------------------------------------------------
 @app.get("/")
 def index():
@@ -72,6 +78,13 @@ def api_recommend(req: RecommendRequest):
 @app.post("/api/chat")
 def api_chat(req: ChatRequest):
     stream = services.chat_stream(req.messages, req.profile, req.use_llm)
+    return StreamingResponse(stream, media_type="application/x-ndjson")
+
+
+@app.post("/api/debug/retry-demo")
+def api_retry_demo(req: RetryDemoRequest):
+    scenario = req.scenario if req.scenario in ("recover", "exhaust") else "recover"
+    stream = services.retry_demo_stream(scenario)
     return StreamingResponse(stream, media_type="application/x-ndjson")
 
 

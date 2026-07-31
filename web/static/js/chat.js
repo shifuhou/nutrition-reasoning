@@ -72,6 +72,15 @@ NR.Chat = (function () {
       if (ev.type === "status") { status.querySelector(".stx").textContent = ev.text; scroll(); }
       else if (ev.type === "profile") { profile = ev.profile; NR.Recommend.syncForm(profile); save(); }
       else if (ev.type === "recommendations") { recs = ev.data; NR.Graph.render(ev.data); }
+      // TEMP (remove after testing): surfaces a real structured-output retry
+      // if one actually fires during live chat, instead of it being invisible.
+      else if (ev.type === "debug") {
+        const cls = "debug" + (ev.ok ? "" : " fail");
+        const text = ev.ok
+          ? `[attempt ${ev.attempt}] ✅ valid JSON — parsed successfully`
+          : `[attempt ${ev.attempt}] ❌ ${esc(ev.error)} — retrying…`;
+        bubble(cls, text);
+      }
       else if (ev.type === "message") {
         messages.push({ role: "assistant", content: ev.text }); save();
         const b = bubble("bot", md(ev.text));
@@ -84,6 +93,31 @@ NR.Chat = (function () {
       await NR.Api.chatStream({ messages, profile, use_llm: $("llm").checked }, on);
     } catch (e) { on({ type: "error", text: e.message }); }
     finally { status.remove(); setBusy(false); $("chatinput").focus(); }
+  }
+
+  // Credential-free demo of the structured-output retry mechanism
+  // (reasoning.llm.complete_structured) — drives a scripted fake model
+  // through the real retry code, so it's visible with no AWS/DeepSeek
+  // credentials configured yet.
+  async function runRetryDemo(scenario) {
+    if (busy) return;
+    setBusy(true);
+    const status = bubble("status", '<span class="dots"><i></i><i></i><i></i></span><span class="stx">Simulating…</span>');
+    const on = (ev) => {
+      if (ev.type === "status") { status.querySelector(".stx").textContent = ev.text; scroll(); }
+      else if (ev.type === "debug") {
+        const cls = "debug" + (ev.ok ? "" : " fail");
+        const text = ev.ok
+          ? `[attempt ${ev.attempt}] ✅ valid JSON — parsed successfully`
+          : `[attempt ${ev.attempt}] ❌ ${esc(ev.error)} — retrying with the error fed back into the next prompt…`;
+        bubble(cls, text);
+      }
+      else if (ev.type === "message") { bubble("bot", md(ev.text)); }
+      else if (ev.type === "error") { bubble("error", esc(ev.text)); }
+    };
+    try { await NR.Api.retryDemoStream(scenario, on); }
+    catch (e) { on({ type: "error", text: e.message }); }
+    finally { status.remove(); setBusy(false); }
   }
 
   function autoGrow() {
@@ -106,6 +140,10 @@ NR.Chat = (function () {
     $("chatinput").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
     });
+    // Retry demo buttons work with no LLM credentials at all — they drive a
+    // scripted fake model through the real retry code in reasoning/llm.py.
+    $("retrydemo-recover").onclick = () => runRetryDemo("recover");
+    $("retrydemo-exhaust").onclick = () => runRetryDemo("exhaust");
   }
 
   return { init, setAvailable };

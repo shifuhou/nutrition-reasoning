@@ -1,8 +1,19 @@
-"""Bedrock Claude hooks for the nutrition reasoning engine.
+"""Provider-neutral LLM harness for the nutrition reasoning engine.
 
-This wires the optional LLM steps of ``Recommender`` to AWS Bedrock's Claude
-Sonnet 4.5. Credentials are read from a gitignored ``.env`` at the repo root
-(``AWS_BEARER_TOKEN_BEDROCK`` + ``AWS_REGION``).
+This wires the optional LLM steps of ``Recommender`` and the chat engine to a
+model provider selected at runtime — Bedrock Claude or DeepSeek today, with
+room for more. Every provider implements the same small ``LLMProvider``
+contract (``complete(prompt, *, temperature, max_tokens) -> str``), so prompts,
+parsing, routing, and tool logic never depend on which provider is behind
+them.
+
+Runtime selection — one place, ``get_llm_provider()``:
+    LLM_PROVIDER=bedrock|deepseek   (default "bedrock")
+
+    Bedrock reads ``AWS_BEARER_TOKEN_BEDROCK`` + ``AWS_REGION``.
+    DeepSeek reads ``DEEPSEEK_API_KEY`` (+ optional ``DEEPSEEK_BASE_URL``,
+    ``DEEPSEEK_MODEL``). Both are read from a gitignored ``.env`` at the repo
+    root, same as before.
 
 Where the LLM acts — by design, **once, at the very end**:
 The recommender first runs the deterministic meta-path beam search, which
@@ -24,9 +35,9 @@ behaviour — the LLM can never break or block the pipeline.
 Usage::
 
     from reasoning import Recommender
-    from reasoning.llm import make_bedrock_hooks
+    from reasoning.llm import make_llm_hooks
 
-    gate, judge = make_bedrock_hooks()            # gate is None; judge runs at the end
+    gate, judge = make_llm_hooks()                # gate is None; judge runs at the end
     rec = Recommender(llm_gate=gate, llm_select=judge)
 """
 
@@ -37,6 +48,10 @@ import logging
 import os
 import pathlib
 import re
+import ssl
+import urllib.error
+import urllib.request
+from typing import Callable, Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +62,8 @@ BEDROCK_MODEL_MAP = {
     "claude-opus":   "us.anthropic.claude-opus-4-5-20251101-v1:0",
 }
 DEFAULT_REGION = "us-east-2"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 
 
 def load_dotenv(path: str | None = None) -> None:
@@ -65,6 +82,16 @@ def load_dotenv(path: str | None = None) -> None:
         key, val = key.strip(), val.strip().strip('"').strip("'")
         if key and key not in os.environ:
             os.environ[key] = val
+
+
+class LLMProvider(Protocol):
+    """The one contract every model provider must satisfy. Prompts, parsing,
+    routing, and tool logic in this harness are written against this contract
+    only — never against a specific provider's SDK."""
+
+    def complete(self, prompt: str, *, temperature: float = 0.0,
+                 max_tokens: int = 1024) -> str:
+        ...
 
 
 class BedrockClaude:
@@ -118,6 +145,189 @@ class BedrockClaude:
         return text or (blocks[0].get("text", "") if blocks else "")
 
 
+def _https_ssl_context() -> ssl.SSLContext:
+    """Default SSL context for outbound HTTPS calls (DeepSeek today).
+
+    Resolution order:
+      1. ``SSL_CERT_FILE`` (standard OpenSSL env var) — set this to a CA
+         bundle that includes your org's root CA if you're behind a
+         TLS-inspecting corporate proxy (e.g. exported from macOS Keychain
+         Access and concatenated onto certifi's bundle). Read via
+         ``load_dotenv()`` too, so it can live in ``.env``.
+      2. certifi's bundle, if installed — some Python builds (notably
+         Homebrew's on macOS) don't trust a usable system CA bundle by
+         default, so plain ``ssl.create_default_context()`` can fail every
+         HTTPS request with CERTIFICATE_VERIFY_FAILED even for public sites.
+      3. Plain ``ssl.create_default_context()`` — certifi isn't a hard
+         dependency, so this still works without it on builds where the
+         system store resolves fine.
+    """
+    cafile = os.environ.get("SSL_CERT_FILE")
+    if cafile:
+        return ssl.create_default_context(cafile=cafile)
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+class DeepSeekClient:
+    """Stdlib-only client for DeepSeek's OpenAI-compatible chat completions
+    API. No new pip dependency — the project's reasoning/ layer is stdlib-only
+    by design, so this uses ``urllib`` instead of pulling in ``requests`` or
+    the ``openai`` SDK for a single POST endpoint."""
+
+    def __init__(self, model: str | None = None, api_key: str | None = None,
+                 base_url: str | None = None):
+        load_dotenv()
+        self.model = model or os.environ.get("DEEPSEEK_MODEL") or DEFAULT_DEEPSEEK_MODEL
+        self.api_key = api_key or os.environ.get("DEEPSEEK_API_KEY")
+        if not self.api_key:
+            raise RuntimeError("DEEPSEEK_API_KEY not set (env or .env)")
+        self.base_url = (base_url or os.environ.get("DEEPSEEK_BASE_URL")
+                          or DEFAULT_DEEPSEEK_BASE_URL).rstrip("/")
+
+    def complete(self, prompt: str, *, temperature: float = 0.0,
+                 max_tokens: int = 1024, max_attempts: int = 3) -> str:
+        body = json.dumps({
+            "model": self.model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": prompt}],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+            },
+        )
+        # Provider-level retry for transient request failures (timeouts, 5xx) —
+        # mirrors BedrockClaude's botocore retry config. Separate from the
+        # application-level structured-output retry in complete_structured().
+        last_error: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=60, context=_https_ssl_context()) as resp:
+                    data = json.loads(resp.read())
+                choices = data.get("choices") or []
+                return choices[0]["message"]["content"] if choices else ""
+            except (urllib.error.URLError, TimeoutError) as e:
+                last_error = e
+                logger.warning(f"DeepSeek request failed (attempt {attempt}/{max_attempts}): {e}")
+        raise RuntimeError(f"DeepSeek request failed after {max_attempts} attempts") from last_error
+
+
+# Runtime provider selection — the one place a provider name maps to a client.
+PROVIDER_FACTORIES: dict[str, Callable[..., LLMProvider]] = {
+    "bedrock": BedrockClaude,
+    "deepseek": DeepSeekClient,
+}
+
+
+def get_llm_provider(name: str | None = None, **kwargs) -> LLMProvider | None:
+    """Build the configured LLMProvider, or None if it can't be constructed.
+
+    ``name`` (or the ``LLM_PROVIDER`` env var, default "bedrock") selects which
+    adapter to build; ``kwargs`` are passed through to that adapter's
+    constructor. This is the single place new providers get wired in — the
+    rest of the harness (prompts, parsing, routing, tool logic) only ever
+    talks to the returned object through the LLMProvider contract.
+
+    Defensive like the rest of this module: missing credentials, a missing
+    SDK, or any other construction error is logged and yields None so callers
+    can fall back to deterministic behaviour instead of crashing.
+    """
+    load_dotenv()
+    provider_name = (name or os.environ.get("LLM_PROVIDER") or "bedrock").lower()
+    factory = PROVIDER_FACTORIES.get(provider_name)
+    if factory is None:
+        logger.warning(f"Unknown LLM_PROVIDER '{provider_name}'; known: {list(PROVIDER_FACTORIES)}")
+        return None
+    try:
+        return factory(**kwargs)
+    except Exception as e:  # missing creds, missing SDK, bad config, etc.
+        logger.warning(f"LLM provider '{provider_name}' unavailable ({e}); disabled.")
+        return None
+
+
+def extract_json_object(text: str) -> dict:
+    """Pull the first JSON object out of a model reply, tolerating code fences
+    and stray prose. Returns {} if nothing parses."""
+    if not text:
+        return {}
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    raw = fenced.group(1) if fenced else None
+    if raw is None:
+        m = re.search(r"\{.*\}", text, re.DOTALL)
+        raw = m.group(0) if m else text
+    try:
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+class StructuredOutputError(RuntimeError):
+    """Raised by complete_structured() when a model's response still fails
+    schema validation after every retry attempt."""
+
+
+def complete_structured(provider: LLMProvider, build_prompt: Callable[[int, str | None], str],
+                        validate: Callable[[dict], dict], *, max_attempts: int = 3,
+                        on_attempt: Callable[[int, str | None], None] | None = None,
+                        **complete_kwargs) -> dict:
+    """Call ``provider.complete()`` and parse+validate its JSON output,
+    retrying (with the prior parse/validation error fed back into the next
+    prompt) until it validates or ``max_attempts`` is exhausted.
+
+    This is an application-level retry for structured-output *contract*
+    failures (bad JSON, wrong shape) — distinct from a provider's own retry
+    for transient request failures (timeouts, 5xx), which happens underneath
+    ``provider.complete()`` and isn't affected by this loop.
+
+    Args:
+        build_prompt(attempt, prior_error) -> str
+            ``prior_error`` is None on the first attempt, then the message
+            raised by ``validate`` on the previous attempt.
+        validate(parsed) -> dict
+            Raise ``ValueError`` with a human-readable reason if ``parsed``
+            doesn't match the expected contract; otherwise return it (or a
+            normalized version of it).
+        on_attempt(attempt, error)
+            Optional observability hook, called once per attempt after the
+            outcome is known: ``error`` is None on success, else the message
+            that attempt failed with. Lets a caller (e.g. the chat streaming
+            endpoint) surface retries live instead of only in the log.
+
+    Raises:
+        StructuredOutputError if no attempt validates. Callers should treat
+        this the same as any other LLM-unavailable case: fall back safely,
+        never let it crash the pipeline.
+    """
+    last_error: str | None = None
+    for attempt in range(1, max_attempts + 1):
+        prompt = build_prompt(attempt, last_error)
+        text = provider.complete(prompt, **complete_kwargs)
+        parsed = extract_json_object(text)
+        try:
+            result = validate(parsed)
+        except ValueError as e:
+            last_error = str(e)
+            logger.warning(
+                f"structured output failed validation (attempt {attempt}/{max_attempts}): {last_error}")
+            if on_attempt:
+                on_attempt(attempt, last_error)
+            continue
+        if on_attempt:
+            on_attempt(attempt, None)
+        return result
+    raise StructuredOutputError(f"gave up after {max_attempts} attempts: {last_error}")
+
+
 def _parse_keep_indices(text: str, n: int) -> list[int]:
     """Pull a {"keep": [...]} index list out of a model reply, tolerating code
     fences and stray prose. Returns valid, de-duplicated, in-range indices."""
@@ -149,23 +359,21 @@ def _chain_str(pv, node_ids: list[str]) -> str:
     return " -> ".join(parts)
 
 
-def make_bedrock_hooks(model: str = "claude-sonnet", region: str | None = None,
-                       use_gate: bool = False):
-    """Build ``(llm_gate, llm_judge)`` backed by Bedrock Claude.
+def make_llm_hooks(provider: str | None = None, use_gate: bool = False, **provider_kwargs):
+    """Build ``(llm_gate, llm_judge)`` backed by the configured LLM provider
+    (see ``get_llm_provider`` — Bedrock by default, or ``LLM_PROVIDER=deepseek``).
 
     The judge runs once, at the final recipe-selection step, over the fully
     materialized reasoning. The mid-search ``llm_gate`` is returned only when
     ``use_gate=True`` (otherwise ``None``, and the beam frontier is pruned
     deterministically).
 
-    Returns deterministic-fallback-safe callables. If Bedrock can't be reached
-    at construction time, returns ``(None, None)`` so ``Recommender`` simply
-    runs its deterministic pipeline.
+    Returns deterministic-fallback-safe callables. If the provider can't be
+    reached at construction time, returns ``(None, None)`` so ``Recommender``
+    simply runs its deterministic pipeline.
     """
-    try:
-        claude = BedrockClaude(model=model, region=region)
-    except Exception as e:  # boto3 missing, bad creds, etc.
-        logger.warning(f"Bedrock unavailable ({e}); LLM hooks disabled.")
+    claude = get_llm_provider(provider, **provider_kwargs)
+    if claude is None:
         return None, None
 
     def llm_gate(pv, frontier, k2):

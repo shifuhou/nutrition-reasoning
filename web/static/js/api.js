@@ -18,10 +18,10 @@ NR.Api = (function () {
     return r.json();
   }
 
-  /* Stream a chat turn. Parses the NDJSON body line by line and calls
+  /* Shared NDJSON line-reader: parses the body line by line and calls
      onEvent(event) for each JSON event as it arrives. */
-  async function chatStream(payload, onEvent) {
-    const resp = await fetch("/api/chat", {
+  async function ndjsonStream(url, payload, onEvent) {
+    const resp = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -42,5 +42,12 @@ NR.Api = (function () {
     }
   }
 
-  return { schema, kg, recommend, chatStream };
+  const chatStream = (payload, onEvent) => ndjsonStream("/api/chat", payload, onEvent);
+
+  /* Credential-free demo of the structured-output retry mechanism
+     (reasoning.llm.complete_structured) — scenario is "recover" | "exhaust". */
+  const retryDemoStream = (scenario, onEvent) =>
+    ndjsonStream("/api/debug/retry-demo", { scenario }, onEvent);
+
+  return { schema, kg, recommend, chatStream, retryDemoStream };
 })();
