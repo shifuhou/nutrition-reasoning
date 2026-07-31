@@ -14,6 +14,7 @@ The clinical graph is shared across all of them via ``get_graph()``.
 from __future__ import annotations
 
 import json
+import time
 from typing import Iterator
 
 from reasoning import Recommender, get_graph
@@ -42,8 +43,8 @@ def llm_recommender() -> Recommender | None:
     if not _llm_tried:
         _llm_tried = True
         try:
-            from reasoning.llm import make_bedrock_hooks
-            gate, judge = make_bedrock_hooks()   # gate is None by default
+            from reasoning.llm import make_llm_hooks
+            gate, judge = make_llm_hooks()   # gate is None by default
             if judge:
                 _llm_rec = Recommender(llm_gate=gate, llm_select=judge)
         except Exception as e:  # pragma: no cover - defensive
@@ -68,8 +69,8 @@ def chat_engine() -> ChatEngine | None:
     if not _chat_tried:
         _chat_tried = True
         try:
-            from reasoning.llm import BedrockClaude
-            _chat_engine = ChatEngine(BedrockClaude(), _chat_recommend)
+            from reasoning.llm import get_llm_provider
+            _chat_engine = ChatEngine(get_llm_provider(), _chat_recommend)
         except Exception as e:  # pragma: no cover - defensive
             print(f"[web] chat unavailable: {e}")
     return _chat_engine
@@ -152,6 +153,76 @@ def chat_stream(messages: list, profile: dict, use_llm: bool) -> Iterator[str]:
         return
     for ev in engine.respond(messages or [], profile or {}, use_llm_judge=use_llm):
         yield json.dumps(ev, ensure_ascii=False) + "\n"
+
+
+def retry_demo_stream(scenario: str) -> Iterator[str]:
+    """Credential-free demo of reasoning.llm.complete_structured()'s retry
+    behavior (the structured-output retry gap), using a scripted fake model
+    instead of a real provider — so it's visible in the browser with no
+    AWS/DeepSeek credentials at all. Not part of the real chat path; the real
+    path's retries are the "debug" events emitted by ChatEngine.respond().
+
+    scenario:
+        "recover" — the scripted model returns malformed JSON once, then a
+                    valid reply; complete_structured should recover on the
+                    2nd attempt.
+        "exhaust" — the scripted model never returns anything valid;
+                    complete_structured should give up after 3 attempts
+                    (bounded, no infinite loop) rather than crash.
+    """
+    from reasoning.llm import StructuredOutputError, complete_structured
+
+    scripted_replies = (
+        ["not json, sorry"] * 3 if scenario == "exhaust"
+        else ["not json, sorry", '{"intent": "recommend"}']
+    )
+
+    class _ScriptedProvider:
+        """A fake LLMProvider standing in for a real, occasionally-flaky model."""
+        def __init__(self, replies: list[str]):
+            self.replies = list(replies)
+
+        def complete(self, prompt: str, **kwargs) -> str:
+            return self.replies.pop(0) if self.replies else "still not json"
+
+    def _validate(parsed: dict) -> dict:
+        if parsed.get("intent") not in ("recommend", "general"):
+            raise ValueError('"intent" must be "recommend" or "general"')
+        return parsed
+
+    events: list[dict] = []
+
+    def on_attempt(attempt: int, error: str | None) -> None:
+        events.append({"type": "debug", "stage": "read", "attempt": attempt,
+                       "ok": error is None, "error": error})
+
+    def emit(event: dict) -> str:
+        return json.dumps(event, ensure_ascii=False) + "\n"
+
+    yield emit({"type": "status", "text": f"Simulating a '{scenario}' model reply…"})
+
+    try:
+        result = complete_structured(
+            _ScriptedProvider(scripted_replies),
+            build_prompt=lambda attempt, prior_error: "<scripted demo prompt>",
+            validate=_validate,
+            max_attempts=3,
+            on_attempt=on_attempt,
+        )
+        outcome = f"✅ Recovered: {result}"
+    except StructuredOutputError as e:
+        outcome = (f"⚠️ Gave up safely after 3 attempts: {e} — in real chat this "
+                   'falls back to intent="general" instead of crashing the turn.')
+
+    # This is the SAME complete_structured() the real /api/chat path uses —
+    # only the "model" is scripted. Events are already fully computed above;
+    # the pacing below is purely so each attempt is visibly distinct in the
+    # UI instead of arriving as one instant burst.
+    for ev in events:
+        time.sleep(0.6)
+        yield emit(ev)
+    yield emit({"type": "message", "text": outcome})
+    yield emit({"type": "done"})
 
 
 def warm_up() -> None:

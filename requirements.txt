@@ -2,8 +2,11 @@
 # (json, pickle, math, re, unicodedata, dataclasses, collections, logging)
 # No third-party runtime dependencies — `python example.py` needs nothing below.
 
-# --- Optional: LLM hooks at runtime ---
-# boto3:       Bedrock Claude recommender hooks (reasoning/llm.py) + chat
+# --- Optional: LLM hooks at runtime (reasoning/llm.py) ---
+# Provider is selected at runtime via LLM_PROVIDER=bedrock|deepseek (default
+# bedrock). boto3 is only needed for the bedrock provider; DeepSeek is a
+# stdlib-only urllib client, no extra package required.
+# boto3:       Bedrock Claude recommender hooks + chat
 boto3
 
 # --- Optional: the web UI (web/) ---

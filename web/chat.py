@@ -22,10 +22,14 @@ The engine needs the Bedrock Claude client for the two LLM calls; without it
 from __future__ import annotations
 
 import json
-import re
+import logging
 from typing import Callable, Iterator
 
+from reasoning.llm import StructuredOutputError, complete_structured
+
 from . import prompts
+
+logger = logging.getLogger(__name__)
 
 # A conversation is a list of {"role": "user"|"assistant", "content": str}.
 Message = dict
@@ -38,21 +42,19 @@ _EMPTY_PROFILE = {
 }
 
 
-def _extract_json(text: str) -> dict:
-    """Pull the first JSON object out of a model reply, tolerating code fences
-    and stray prose. Returns {} if nothing parses."""
-    if not text:
-        return {}
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    raw = fenced.group(1) if fenced else None
-    if raw is None:
-        m = re.search(r"\{.*\}", text, re.DOTALL)
-        raw = m.group(0) if m else text
-    try:
-        obj = json.loads(raw)
-        return obj if isinstance(obj, dict) else {}
-    except json.JSONDecodeError:
-        return {}
+def _validate_read(parsed: dict) -> dict:
+    """Schema check for the step-1 profile/intent contract (see
+    prompts.PROFILE_INTENT_PROMPT). Raises ValueError with a message the model
+    can act on when retried."""
+    if not isinstance(parsed, dict):
+        raise ValueError("expected a single JSON object")
+    if parsed.get("intent") not in ("recommend", "general"):
+        raise ValueError('"intent" must be exactly "recommend" or "general"')
+    if "profile" in parsed and not isinstance(parsed["profile"], dict):
+        raise ValueError('"profile" must be a JSON object')
+    if "intent_symptoms" in parsed and not isinstance(parsed["intent_symptoms"], list):
+        raise ValueError('"intent_symptoms" must be a JSON array')
+    return parsed
 
 
 def _merge_profile(base: dict, incoming: dict) -> dict:
@@ -102,28 +104,57 @@ class ChatEngine:
 
     Parameters
     ----------
-    claude:
-        A ``reasoning.llm.BedrockClaude`` (or ``None`` if unavailable).
+    provider:
+        An ``reasoning.llm.LLMProvider`` (``BedrockClaude``, ``DeepSeekClient``,
+        ...), or ``None`` if unavailable. The engine is written only against
+        the ``complete()`` contract, never against a specific provider's SDK.
     recommend_fn:
         Callable ``(profile, intent_symptoms, use_llm) -> RecommendResult``.
     """
 
-    def __init__(self, claude, recommend_fn: Callable):
-        self.claude = claude
+    def __init__(self, provider, recommend_fn: Callable):
+        self.provider = provider
         self.recommend_fn = recommend_fn
 
     @property
     def available(self) -> bool:
-        return self.claude is not None
+        return self.provider is not None
 
     # -- the three steps ----------------------------------------------------
-    def _read(self, messages: list[Message], profile: dict) -> dict:
-        """Step 1: structured profile + intent from the conversation."""
-        prompt = prompts.PROFILE_INTENT_PROMPT.format(
-            profile_json=json.dumps(profile or _EMPTY_PROFILE, ensure_ascii=False),
-            conversation=_conversation_text(messages),
-        )
-        data = _extract_json(self.claude.complete(prompt, max_tokens=900))
+    def _read(self, messages: list[Message], profile: dict,
+             on_attempt: Callable[[int, str | None], None] | None = None) -> dict:
+        """Step 1: structured profile + intent from the conversation.
+
+        Uses complete_structured() so a malformed/invalid model reply gets
+        retried (with the parse/validation error fed back to the model) up to
+        a small attempt limit, instead of silently degrading to an empty
+        profile update on the very first hiccup. ``on_attempt`` (optional) is
+        forwarded straight through, so a caller can surface each retry live
+        (see ``respond()``'s "debug" events).
+        """
+        known = json.dumps(profile or _EMPTY_PROFILE, ensure_ascii=False)
+        conversation = _conversation_text(messages)
+
+        def build_prompt(attempt: int, prior_error: str | None) -> str:
+            base = prompts.PROFILE_INTENT_PROMPT.format(
+                profile_json=known, conversation=conversation)
+            if prior_error is None:
+                return base
+            return (
+                f"{base}\n\nYour previous reply could not be used: {prior_error}\n"
+                "Reply again with ONLY the JSON object matching the exact shape "
+                "above — no markdown fences, no commentary."
+            )
+
+        try:
+            data = complete_structured(
+                self.provider, build_prompt, _validate_read,
+                max_attempts=3, on_attempt=on_attempt, max_tokens=900,
+            )
+        except StructuredOutputError as e:
+            logger.warning(f"profile/intent extraction gave up this turn: {e}")
+            data = {}
+
         merged = _merge_profile(profile, data.get("profile") or {})
         intent = "recommend" if data.get("intent") == "recommend" else "general"
         symptoms = data.get("intent_symptoms") or []
@@ -134,7 +165,7 @@ class ChatEngine:
             patient_summary=patient_summary or "unknown",
             conversation=_conversation_text(messages),
         )
-        return self.claude.complete(prompt, temperature=0.4, max_tokens=600).strip()
+        return self.provider.complete(prompt, temperature=0.4, max_tokens=600).strip()
 
     def _reply_recommend(self, user_message: str, patient_summary: str,
                          result_json: dict) -> str:
@@ -143,7 +174,7 @@ class ChatEngine:
             user_message=user_message,
             recommendations=_format_recommendations(result_json),
         )
-        return self.claude.complete(prompt, temperature=0.4, max_tokens=700).strip()
+        return self.provider.complete(prompt, temperature=0.4, max_tokens=700).strip()
 
     # -- public entry point -------------------------------------------------
     def respond(self, messages: list[Message], profile: dict,
@@ -159,7 +190,15 @@ class ChatEngine:
         user_message = messages[-1]["content"]
         try:
             yield {"type": "status", "text": "Reading the conversation…"}
-            read = self._read(messages, profile)
+            # Collect retry attempts from the structured-output step (gap 2)
+            # and surface them as "debug" events, so a bad-then-recovered (or
+            # exhausted) model reply is visible to the client, not just the
+            # server log.
+            retry_events: list[Event] = []
+            read = self._read(messages, profile, on_attempt=lambda attempt, error: retry_events.append(
+                {"type": "debug", "stage": "read", "attempt": attempt, "ok": error is None, "error": error}))
+            for ev in retry_events:
+                yield ev
             yield {"type": "profile", "profile": read["profile"]}
 
             if read["intent"] == "recommend":
