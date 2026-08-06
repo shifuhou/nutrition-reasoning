@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
@@ -139,6 +140,8 @@ class ChatEngine:
     # loop -- reaching either falls back to a controlled answer instead.
     _MAX_AGENT_ITERATIONS = 4
     _MAX_TOOL_CALLS = 3
+    _MAX_AGENT_SECONDS = 20  # wall-clock budget for the whole loop (deng-dev
+                              # plan item 3: "a time or token budget")
 
     def __init__(self, provider, recommend_fn: Callable):
         self.provider = provider
@@ -237,11 +240,22 @@ class ChatEngine:
         ``final_answer``. A tool result is appended to the transcript and fed
         back for the next decision; ``final_answer`` exits the loop.
 
-        Stopping policy, enforced here rather than trusted to the model:
+        Stopping policy, enforced here rather than trusted to the model (see
+        ``docs/llm-harness-extension-plan.md`` item 3 on ``deng-dev``: "maximum
+        iterations and tool calls, a time or token budget, detection of
+        repeated identical calls or no progress, and bounded handling of
+        invalid actions or tool failures"):
           - at most ``_MAX_AGENT_ITERATIONS`` decisions total;
           - at most ``_MAX_TOOL_CALLS`` tool calls (successful or not);
+          - at most ``_MAX_AGENT_SECONDS`` wall-clock, checked before each
+            decision -- the "time ... budget" half of that sentence; nothing
+            here measures tokens, so this is the harness's chosen half of
+            "time or token budget";
           - a repeated identical (tool, args) call ends the loop early -- no
             new information would come of retrying it;
+          - so does a tool call whose result is a byte-for-byte repeat of an
+            earlier one even with *different* args -- "no progress" is about
+            the outcome, not just the input;
           - a tool that raises is recorded as a failed call, still counts
             against the budget, and never crashes the turn;
           - a decision that fails structured-output validation on every
@@ -260,9 +274,14 @@ class ChatEngine:
         transcript: list[dict] = []
         tool_calls_made = 0
         seen_calls: set[tuple] = set()
+        seen_result_summaries: set[str] = set()
         last_result_json: dict | None = None
+        deadline = time.monotonic() + self._MAX_AGENT_SECONDS
 
         for iteration in range(1, self._MAX_AGENT_ITERATIONS + 1):
+            if time.monotonic() >= deadline:
+                logger.warning("agent loop hit its time budget; falling back")
+                break
             yield {"type": "status", "text": f"Thinking (step {iteration})…"}
 
             def build_prompt(attempt: int, prior_error: str | None) -> str:
@@ -317,8 +336,12 @@ class ChatEngine:
                 result_json = result.to_jsonable()
                 last_result_json = result_json
                 yield {"type": "recommendations", "data": result_json}
-                transcript.append({"tool": action.tool, "args": action.args,
-                                    "summary": _format_recommendations(result_json)})
+                summary = _format_recommendations(result_json)
+                transcript.append({"tool": action.tool, "args": action.args, "summary": summary})
+                if summary in seen_result_summaries:
+                    logger.warning("agent loop made no progress (repeat result); falling back")
+                    break
+                seen_result_summaries.add(summary)
             except Exception as e:
                 logger.warning(f"tool '{action.tool}' failed: {e}")
                 transcript.append({"tool": action.tool, "args": action.args,
