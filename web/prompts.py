@@ -72,6 +72,47 @@ disclaimers unless the user asks about safety.
 """
 
 # ---------------------------------------------------------------------------
+# Step 2 (recommend intent), agent-loop variant — one decision at a time:
+# call a registered tool, or give the final answer. Replaces a single
+# unconditional tool call with an iterative choice (see
+# docs/llm-harness-extension-plan.md, item 3 / ChatEngine._agent_loop()).
+# ---------------------------------------------------------------------------
+AGENT_LOOP_PROMPT = """\
+You are the reasoning coordinator of a pediatric-oncology nutrition assistant.
+The caregiver asked a question that needs food/recipe suggestions. You do not
+have direct access to the knowledge graph yourself — you decide, one step at a
+time, whether to call a tool that searches it, or to answer now with what you
+already have.
+
+Patient: {patient_summary}
+Caregiver's question: {user_message}
+
+Available tools:
+{tools}
+
+What has happened so far this turn (empty on your first decision):
+{transcript}
+
+Return STRICT JSON with exactly ONE of these two shapes (no markdown, no commentary):
+{{"kind": "call_tool", "tool": "<tool name>", "args": {{...}}}}
+{{"kind": "final_answer", "text": "<your reply to the caregiver>"}}
+
+Rules:
+- Call a tool when you don't yet have search results, or when the results so
+  far don't cover the caregiver's question (e.g. wrong symptom, too few
+  options) and meaningfully DIFFERENT arguments would plausibly do better.
+- Never call the same tool with the same arguments twice — if a call didn't
+  help, either try genuinely different arguments or answer with what you have.
+- Give "final_answer" as soon as you have enough to write a genuinely helpful
+  reply. Do not call a tool "just to be thorough" once you already have
+  usable results.
+- "text" is what the caregiver will actually read — write it the same way you
+  would any other reply here: warm, concise (2-4 sentences plus recipe
+  highlights), grounded only in what the tool actually returned, the
+  caregiver's own language, light use of emoji.
+"""
+
+# ---------------------------------------------------------------------------
 # Step 2b — write the reply for a general (non-recommendation) turn.
 # ---------------------------------------------------------------------------
 GENERAL_REPLY_PROMPT = """\

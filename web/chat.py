@@ -23,9 +23,14 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from typing import Callable, Iterator
 
-from reasoning.llm import StructuredOutputError, complete_structured
+from reasoning.llm import (
+    StructuredOutputError,
+    complete_structured,
+    validate_agent_action,
+)
 
 from . import prompts
 
@@ -99,6 +104,20 @@ def _format_recommendations(result_json: dict, limit: int = 5) -> str:
     return "\n".join(lines) or "(none)"
 
 
+@dataclass
+class Tool:
+    """One entry in the agent loop's tool registry (see ``ChatEngine.tools``).
+
+    ``fn(args, profile, use_llm_judge)`` is called with the model's own
+    ``call_tool`` arguments plus the turn's ambient context (profile and the
+    LLM-judge flag aren't something the model should have to pass itself —
+    they're already known). ``describe`` is shown to the model in the
+    agent-loop prompt so it knows this tool exists and how to call it.
+    """
+    fn: Callable
+    describe: str
+
+
 class ChatEngine:
     """Turns a conversation into a streamed reply + recommendations.
 
@@ -110,11 +129,31 @@ class ChatEngine:
         the ``complete()`` contract, never against a specific provider's SDK.
     recommend_fn:
         Callable ``(profile, intent_symptoms, use_llm) -> RecommendResult``.
+        Wrapped below as the agent loop's one registered tool — a name the
+        model can ask for by name via ``AgentAction(kind="call_tool", ...)``,
+        rather than something ``respond()`` calls unconditionally.
     """
+
+    # Stopping policy for _agent_loop() (gap 3): bounds on iterations and tool
+    # calls so a confused model can never turn one turn into an unbounded
+    # loop -- reaching either falls back to a controlled answer instead.
+    _MAX_AGENT_ITERATIONS = 4
+    _MAX_TOOL_CALLS = 3
 
     def __init__(self, provider, recommend_fn: Callable):
         self.provider = provider
         self.recommend_fn = recommend_fn
+        self.tools: dict[str, Tool] = {
+            "recommend": Tool(
+                fn=lambda args, profile, use_llm_judge: recommend_fn(
+                    profile, (args or {}).get("intent_symptoms") or [], use_llm_judge),
+                describe=(
+                    'recommend(intent_symptoms: list[str]) -> ranked recipes with reasoning paths. '
+                    "Searches the clinical knowledge graph for food/recipe suggestions grounded in "
+                    "the patient's profile and these symptoms."
+                ),
+            ),
+        }
 
     @property
     def available(self) -> bool:
@@ -176,6 +215,124 @@ class ChatEngine:
         )
         return self.provider.complete(prompt, temperature=0.4, max_tokens=700).strip()
 
+    def _describe_tools(self) -> str:
+        return "\n".join(f"- {t.describe}" for t in self.tools.values()) or "(none)"
+
+    @staticmethod
+    def _render_transcript(transcript: list[dict]) -> str:
+        if not transcript:
+            return "(nothing yet)"
+        lines = []
+        for step in transcript:
+            args = json.dumps(step["args"], ensure_ascii=False)
+            lines.append(f'- called {step["tool"]}({args}) -> {step["summary"]}')
+        return "\n".join(lines)
+
+    def _agent_loop(self, messages: list[Message], profile: dict,
+                    use_llm_judge: bool) -> Iterator[Event]:
+        """Bounded tool-calling loop for a "recommend" turn (gap 3 of
+        ``docs/llm-harness-extension-plan.md``): after each decision or tool
+        result the model reviews the accumulated transcript and returns one
+        ``AgentAction`` -- ``call_tool`` (validated against ``self.tools``) or
+        ``final_answer``. A tool result is appended to the transcript and fed
+        back for the next decision; ``final_answer`` exits the loop.
+
+        Stopping policy, enforced here rather than trusted to the model:
+          - at most ``_MAX_AGENT_ITERATIONS`` decisions total;
+          - at most ``_MAX_TOOL_CALLS`` tool calls (successful or not);
+          - a repeated identical (tool, args) call ends the loop early -- no
+            new information would come of retrying it;
+          - a tool that raises is recorded as a failed call, still counts
+            against the budget, and never crashes the turn;
+          - a decision that fails structured-output validation on every
+            ``complete_structured`` attempt ends the loop early.
+        Exhausting the budget without a ``final_answer`` falls back to a
+        grounded reply from the last successful tool result, or a plain
+        conversational reply if no tool ever succeeded.
+
+        Yields the same event shapes ``respond()`` already emits
+        (status/debug/recommendations) plus a final ``message`` event that
+        ``respond()`` pulls the reply text out of -- everything else is
+        forwarded to the client as-is.
+        """
+        user_message = messages[-1]["content"]
+        patient_summary = self._patient_summary(profile)
+        transcript: list[dict] = []
+        tool_calls_made = 0
+        seen_calls: set[tuple] = set()
+        last_result_json: dict | None = None
+
+        for iteration in range(1, self._MAX_AGENT_ITERATIONS + 1):
+            yield {"type": "status", "text": f"Thinking (step {iteration})…"}
+
+            def build_prompt(attempt: int, prior_error: str | None) -> str:
+                base = prompts.AGENT_LOOP_PROMPT.format(
+                    patient_summary=patient_summary or "unknown",
+                    user_message=user_message,
+                    tools=self._describe_tools(),
+                    transcript=self._render_transcript(transcript),
+                )
+                if prior_error is None:
+                    return base
+                return (
+                    f"{base}\n\nYour previous reply could not be used: {prior_error}\n"
+                    "Reply again with ONLY one JSON object matching one of the two shapes above."
+                )
+
+            retry_events: list[Event] = []
+            try:
+                action = complete_structured(
+                    self.provider, build_prompt,
+                    lambda p: validate_agent_action(p, set(self.tools)),
+                    max_attempts=3, max_tokens=600,
+                    on_attempt=lambda attempt, error: retry_events.append(
+                        {"type": "debug", "stage": "agent_loop", "iteration": iteration,
+                         "attempt": attempt, "ok": error is None, "error": error}),
+                )
+            except StructuredOutputError as e:
+                yield from retry_events
+                logger.warning(f"agent loop gave up on a decision: {e}")
+                break
+            yield from retry_events
+
+            if action.kind == "final_answer":
+                yield {"type": "message", "text": action.text}
+                return
+
+            # call_tool
+            if tool_calls_made >= self._MAX_TOOL_CALLS:
+                logger.warning("agent loop hit its tool-call budget; falling back")
+                break
+            call_key = (action.tool, json.dumps(action.args, sort_keys=True))
+            if call_key in seen_calls:
+                logger.warning(f"agent loop repeated {action.tool}({action.args}); falling back")
+                break
+            seen_calls.add(call_key)
+
+            yield {"type": "status", "text": "Searching recipes over the knowledge graph…"}
+            tool = self.tools[action.tool]
+            tool_calls_made += 1
+            try:
+                result = tool.fn(action.args, profile, use_llm_judge)
+                result_json = result.to_jsonable()
+                last_result_json = result_json
+                yield {"type": "recommendations", "data": result_json}
+                transcript.append({"tool": action.tool, "args": action.args,
+                                    "summary": _format_recommendations(result_json)})
+            except Exception as e:
+                logger.warning(f"tool '{action.tool}' failed: {e}")
+                transcript.append({"tool": action.tool, "args": action.args,
+                                    "summary": f"tool error: {e}"})
+
+        # Budget exhausted, or a decision failed outright -- controlled
+        # fallback, never an unbounded loop or a crash.
+        yield {"type": "status", "text": "Writing the reasoning…"}
+        if last_result_json is not None:
+            text = self._reply_recommend(user_message, patient_summary, last_result_json)
+        else:
+            text = self._reply_general(messages, patient_summary)
+        yield {"type": "message", "text": text}
+
     # -- public entry point -------------------------------------------------
     def respond(self, messages: list[Message], profile: dict,
                 use_llm_judge: bool = False) -> Iterator[Event]:
@@ -202,13 +359,12 @@ class ChatEngine:
             yield {"type": "profile", "profile": read["profile"]}
 
             if read["intent"] == "recommend":
-                yield {"type": "status", "text": "Searching recipes over the knowledge graph…"}
-                result = self.recommend_fn(read["profile"], read["intent_symptoms"], use_llm_judge)
-                result_json = result.to_jsonable()
-                yield {"type": "recommendations", "data": result_json}
-                yield {"type": "status", "text": "Writing the reasoning…"}
-                text = self._reply_recommend(user_message, result_json.get("patient_summary", ""),
-                                             result_json)
+                text = None
+                for ev in self._agent_loop(messages, read["profile"], use_llm_judge):
+                    if ev["type"] == "message":
+                        text = ev["text"]
+                    else:
+                        yield ev
             else:
                 yield {"type": "status", "text": "Thinking…"}
                 summary = self._patient_summary(read["profile"])

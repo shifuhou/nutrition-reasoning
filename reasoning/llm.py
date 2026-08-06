@@ -51,6 +51,7 @@ import re
 import ssl
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from typing import Callable, Protocol
 
 logger = logging.getLogger(__name__)
@@ -326,6 +327,46 @@ def complete_structured(provider: LLMProvider, build_prompt: Callable[[int, str 
             on_attempt(attempt, None)
         return result
     raise StructuredOutputError(f"gave up after {max_attempts} attempts: {last_error}")
+
+
+@dataclass
+class AgentAction:
+    """One decision in a bounded agent loop (see ``docs/llm-harness-extension-plan.md``,
+    item 3): either call a registered tool with validated arguments, or give a
+    final answer and exit the loop. Produced by validate_agent_action() via
+    complete_structured(), same retry-on-malformed-output mechanism as any
+    other structured-output contract in this module."""
+    kind: str                    # "call_tool" | "final_answer"
+    tool: str | None = None
+    args: dict | None = None
+    text: str | None = None
+
+
+def validate_agent_action(parsed: dict, tool_names: set[str]) -> AgentAction:
+    """Schema check for one agent-loop decision. Raises ValueError (fed back
+    into the next attempt by complete_structured()) on any contract violation.
+
+    Callers should partially-apply ``tool_names`` (the caller's own tool
+    registry) before passing this to complete_structured() as its
+    ``validate`` callback, e.g. ``lambda p: validate_agent_action(p, my_tools)``.
+    """
+    if not isinstance(parsed, dict):
+        raise ValueError("expected a single JSON object")
+    kind = parsed.get("kind")
+    if kind not in ("call_tool", "final_answer"):
+        raise ValueError('"kind" must be exactly "call_tool" or "final_answer"')
+    if kind == "call_tool":
+        tool = parsed.get("tool")
+        if tool not in tool_names:
+            raise ValueError(f'"tool" must be one of {sorted(tool_names)}')
+        args = parsed.get("args")
+        if not isinstance(args, dict):
+            raise ValueError('"args" must be a JSON object')
+        return AgentAction(kind="call_tool", tool=tool, args=args)
+    text = parsed.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError('"text" must be a non-empty string when kind is "final_answer"')
+    return AgentAction(kind="final_answer", text=text)
 
 
 def _parse_keep_indices(text: str, n: int) -> list[int]:
