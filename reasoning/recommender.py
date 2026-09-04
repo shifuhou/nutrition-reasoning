@@ -53,6 +53,8 @@ EDGE_WEIGHT: dict[str, int] = {
     "addressed_by":        3,
     # Pass-through structural edges
     "contains":            0,
+    # Informational hop onto a Price node; doesn't affect recipe ranking.
+    "has_price":           0,
     "has_subgroup":        0,
     "requires_goal":       0,   # base; bonus added via combo below
     "requires_constraint": 0,
@@ -164,14 +166,13 @@ _NODE_EXTRA_FIELDS = (
     "summary",
     "age",
     "sex",
-    "price_mxn",
-    "price_coverage",
-    "price_includes_estimates",
-    "avg_price_mxn",
-    "price_currency",
-    "price_source",
-    "price_brands",
-    "price_store_chains",
+    "amount_mxn",
+    "currency",
+    "source",
+    "brands",
+    "store_chains",
+    "coverage",
+    "includes_estimates",
 )
 
 
@@ -622,8 +623,11 @@ class Recommender:
         from collections import defaultdict
         by_recipe: dict[str, list[Path]] = defaultdict(list)
         for p in completed:
-            if p.nodes:
-                by_recipe[p.nodes[-1].id].append(p)
+            # The terminal Recipe node, not necessarily p.nodes[-1] — a trailing
+            # Price hop (has_price) may follow it in the materialized path.
+            recipe_node = next((n for n in reversed(p.nodes) if n.type == "Recipe"), None)
+            if recipe_node:
+                by_recipe[recipe_node.id].append(p)
 
         scored: list[Recommendation] = []
         for rid, paths in by_recipe.items():
@@ -635,16 +639,17 @@ class Recommender:
             if total <= 0 and not any(p.score > 0 for p in top):
                 continue   # no positive evidence at all
             rnode = pv.node(rid) or {}
+            price_node = self._price_node(pv, rid) or {}
             scored.append(Recommendation(
                 recipe_id=rid,
                 recipe_name=rnode.get("label_es") or rnode.get("label") or rid,
                 recipe_index=rnode.get("recipe_index"),
                 score=total,
                 top_paths=top,
-                price_mxn=rnode.get("price_mxn"),
-                price_coverage=rnode.get("price_coverage"),
-                price_includes_estimates=rnode.get("price_includes_estimates", False),
-                price_store_chains=rnode.get("price_store_chains") or [],
+                price_mxn=price_node.get("amount_mxn"),
+                price_coverage=price_node.get("coverage"),
+                price_includes_estimates=price_node.get("includes_estimates", False),
+                price_store_chains=price_node.get("store_chains") or [],
             ))
         scored.sort(key=lambda r: (-r.score, r.recipe_id))
         return scored
@@ -712,7 +717,26 @@ class Recommender:
                 edges.append(PathEdge(relation=rel, weight=w))
                 score += w
                 prev_rel = rel
+            # Price lives as its own node off FoodCategory/Recipe (has_price),
+            # not as descriptor fields, so splice it in as its own hop right
+            # where it's attached. prev_rel is left untouched so a later real
+            # edge's combo-bonus lookup still sees the true preceding relation.
+            if n.get("type") in ("FoodCategory", "Recipe"):
+                price_node = self._price_node(pv, nid)
+                if price_node:
+                    nodes.append(PathNode.from_node(price_node))
+                    w = EDGE_WEIGHT.get("has_price", 0)
+                    edges.append(PathEdge(relation="has_price", weight=w))
+                    score += w
         return Path(score=score, nodes=nodes, edges=edges)
+
+    @staticmethod
+    def _price_node(pv: PatientView, nid: str) -> dict | None:
+        """Return the Price node attached to a FoodCategory/Recipe via has_price, if any."""
+        for e in pv.outgoing(nid):
+            if e.relation == "has_price":
+                return pv.node(e.target)
+        return None
 
 
 # ============================================================

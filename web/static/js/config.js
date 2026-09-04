@@ -8,6 +8,7 @@ window.NR = (function () {
     FoodCategory: "#2f7fe0", Recipe: "#0fa98a", CancerGroup: "#8e44ad",
     CancerSubgroup: "#9b59b6", Treatment: "#138d75", Drug: "#d35400",
     Supplement: "#1e8449", AssessmentParam: "#6f7d8c", FeedingRoute: "#5f6f7e",
+    Price: "#27ae60",
   };
   // Per-type shape + emoji, mirroring the original project's reasoning graph.
   const SHAPE = {
@@ -15,13 +16,14 @@ window.NR = (function () {
     Symptom: "ellipse", Treatment: "ellipse", Drug: "ellipse",
     ClinicalRationale: "ellipse", NutritionalRisk: "ellipse",
     NutrientGoal: "diamond", Constraint: "diamond",
-    FoodCategory: "box", Recipe: "box", Supplement: "diamond",
+    FoodCategory: "box", Recipe: "box", Supplement: "diamond", Price: "diamond",
   };
   const EMOJI = {
     Patient: "👤", CancerGroup: "🦠", CancerSubgroup: "🦠", Symptom: "🤢",
     Treatment: "💊", Drug: "💊", NutrientGoal: "🎯", Constraint: "📐",
     FoodCategory: "🥗", Recipe: "🍳", ClinicalRationale: "🧠",
     NutritionalRisk: "⚖️", Supplement: "💊", AssessmentParam: "📊", FeedingRoute: "🍼",
+    Price: "💲",
   };
 
   const $ = (id) => document.getElementById(id);
