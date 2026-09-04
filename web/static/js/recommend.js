@@ -62,8 +62,14 @@ NR.Recommend = (function () {
       + ` · <span style="color:${d.llm_active ? "#1abc9c" : "#8b98a8"}">LLM ${d.llm_active ? "active" : "off"}</span></div>`;
     if (!d.recommendations.length) h += `<div class="empty">No recipes matched. Try other symptoms/likes.</div>`;
     d.recommendations.forEach((r, i) => {
+      const priceBadge = r.price_mxn != null
+        ? `<span class="badge price" title="${Math.round((r.price_coverage || 0) * 100)}% de ingredientes con precio${r.price_includes_estimates ? " (incl. estimaciones)" : ""}">$${r.price_mxn.toFixed(2)} MXN</span>`
+        : "";
+      const chainsLine = r.price_store_chains && r.price_store_chains.length
+        ? `<div class="chains">Dónde comprar: ${r.price_store_chains.join(", ")}</div>`
+        : "";
       h += `<div class="rec" data-i="${i}"><div class="top"><span class="badge">${r.score}</span>`
-        + `<span class="name">${r.recipe_name}</span></div>`;
+        + `${priceBadge}<span class="name">${r.recipe_name}</span></div>${chainsLine}`;
       r.top_paths.forEach((p) => { h += `<div class="path"><span class="pscore">${p.score}</span>${chainHtml(p.nodes)}</div>`; });
       h += `</div>`;
     });
