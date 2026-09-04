@@ -62,6 +62,7 @@ section.content{flex:1;display:flex;flex-direction:column;min-width:0}
 .chip{background:var(--panel2);border:1px solid var(--line);border-radius:20px;padding:2px 9px;white-space:nowrap}
 .chip .ty{font-size:10px;opacity:.65;margin-left:4px}
 .arrow{color:#55617180;font-size:11px}
+.branch{font-size:10px;color:var(--muted);opacity:.75;margin-left:2px}
 .pscore{color:var(--accent2);font-weight:700;margin-right:2px}
 .blocked{margin-top:18px}
 .blocked .rec{border-color:#e3b0ac;background:#fdf3f2;cursor:default}

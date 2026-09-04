@@ -47,8 +47,7 @@ NR.Graph = (function () {
       if (focusRecipeId && r.recipe_id !== focusRecipeId) return;
       r.top_paths.forEach((p) => {
         p.nodes.forEach(addNode);
-        for (let i = 0; i < p.nodes.length - 1; i++)
-          addEdge(p.nodes[i].id, p.nodes[i + 1].id, (p.edges[i] && p.edges[i].relation) || "");
+        (p.edges || []).forEach((e) => addEdge(e.source, e.target, e.relation));
       });
     });
 

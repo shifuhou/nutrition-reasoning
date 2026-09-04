@@ -200,6 +200,8 @@ class PathNode:
 
 @dataclass
 class PathEdge:
+    source: str
+    target: str
     relation: str
     weight: int
 
@@ -624,7 +626,8 @@ class Recommender:
         by_recipe: dict[str, list[Path]] = defaultdict(list)
         for p in completed:
             # The terminal Recipe node, not necessarily p.nodes[-1] — a trailing
-            # Price hop (has_price) may follow it in the materialized path.
+            # Price hop (has_price) follows every Recipe (and every FoodCategory
+            # anchor) in the materialized path.
             recipe_node = next((n for n in reversed(p.nodes) if n.type == "Recipe"), None)
             if recipe_node:
                 by_recipe[recipe_node.id].append(p)
@@ -703,30 +706,37 @@ class Recommender:
         edges = []
         score = 0
         prev_rel: str | None = None
+        prev_id: str | None = None
         for i, nid in enumerate(node_ids):
             n = pv.node(nid)
             if n is None:
                 # Skip phantom nodes (shouldn't happen but be defensive)
                 continue
             nodes.append(PathNode.from_node(n))
-            if i > 0:
+            if i > 0 and prev_id is not None:
                 rel = rels[i - 1]
                 base_w = EDGE_WEIGHT.get(rel, 0)
                 bonus = COMBO_BONUS.get((prev_rel, rel), 0) if prev_rel is not None else 0
                 w = base_w + bonus
-                edges.append(PathEdge(relation=rel, weight=w))
+                edges.append(PathEdge(source=prev_id, target=nid, relation=rel, weight=w))
                 score += w
                 prev_rel = rel
+            prev_id = nid
             # Price lives as its own node off FoodCategory/Recipe (has_price),
             # not as descriptor fields, so splice it in as its own hop right
-            # where it's attached. prev_rel is left untouched so a later real
-            # edge's combo-bonus lookup still sees the true preceding relation.
+            # where it's attached. Each edge here names its real endpoints, so
+            # this renders as a side branch off FoodCategory/Recipe instead of
+            # sitting inline between it and whatever real edge comes next —
+            # the anchor node keeps its direct edge onward regardless of where
+            # this branch lands in the flat `nodes`/`edges` arrays. prev_rel is
+            # left untouched so a later real edge's combo-bonus lookup still
+            # sees the true preceding relation.
             if n.get("type") in ("FoodCategory", "Recipe"):
                 price_node = self._price_node(pv, nid)
                 if price_node:
                     nodes.append(PathNode.from_node(price_node))
                     w = EDGE_WEIGHT.get("has_price", 0)
-                    edges.append(PathEdge(relation="has_price", weight=w))
+                    edges.append(PathEdge(source=nid, target=price_node["id"], relation="has_price", weight=w))
                     score += w
         return Path(score=score, nodes=nodes, edges=edges)
 
