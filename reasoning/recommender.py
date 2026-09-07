@@ -252,6 +252,11 @@ class RecommendResult:
     # drugs, etc.). NOT part of any scoring path.
     context_nodes: list[PathNode]
     context_edges: list[ContextEdge]
+    # Which requested intent_symptoms matched nothing in the KG -- see
+    # PatientView.unmatched_intent_symptoms. Lets a caller (the chat agent
+    # loop) tell a partially-failed batched search apart from a fully
+    # successful one, instead of only ever seeing "some recipes came back".
+    unmatched_intent_symptoms: list[str] = field(default_factory=list)
 
     def to_jsonable(self) -> dict:
         return {
@@ -280,6 +285,7 @@ class RecommendResult:
             "patient_summary": self.patient_summary,
             "context_nodes": [asdict(n) for n in self.context_nodes],
             "context_edges": [asdict(e) for e in self.context_edges],
+            "unmatched_intent_symptoms": list(self.unmatched_intent_symptoms),
         }
 
 
@@ -345,6 +351,7 @@ class Recommender:
             patient_summary=pv.patient_summary,
             context_nodes=context_nodes,
             context_edges=context_edges,
+            unmatched_intent_symptoms=pv.unmatched_intent_symptoms,
         )
 
     def _extract_patient_context(self, pv: PatientView, top_recs: list[Recommendation]):

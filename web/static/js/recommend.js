@@ -31,7 +31,11 @@ NR.Recommend = (function () {
     if ((d.allergies || []).length) $("allergies").value = d.allergies.join(", ");
   }
 
-  async function run() {
+  // switchTab=false is used only by main.js's initial warm-up call on page
+  // load, so booting the app doesn't yank the user away from the default
+  // Chat tab. A real click always jumps to the results -- otherwise they
+  // render into a tab nobody's looking at and it looks like nothing happened.
+  async function run(switchTab = true) {
     const btn = $("run"); btn.disabled = true; const old = btn.textContent;
     btn.innerHTML = '<span class="spinner"></span>reasoning…';
     try {
@@ -39,6 +43,7 @@ NR.Recommend = (function () {
       if (data.error) { renderError(data.error); return; }
       renderRecs(data);
       NR.Graph.render(data);
+      if (switchTab) NR.switchToTab("recs");
     } catch (e) { renderError(e.message); }
     finally { btn.disabled = false; btn.textContent = old; }
   }

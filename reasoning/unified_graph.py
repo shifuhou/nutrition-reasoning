@@ -457,6 +457,12 @@ class PatientView:
     likes_fc_ids:   set[str] = field(default_factory=set)
     dislikes_fc_ids: set[str] = field(default_factory=set)
     patient_summary: str = ""
+    # Which of intent_symptoms (the caller's own search terms, not profile
+    # facts) matched nothing in the KG -- see resolve_clinical_label(). A
+    # batched search can partially fail silently otherwise: some symptoms
+    # resolve, others don't, and the aggregate recommendation result looks
+    # complete either way with no signal of the gap.
+    unmatched_intent_symptoms: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         p = self.profile or {}
@@ -502,11 +508,19 @@ class PatientView:
                 seen_inputs.add(k)
                 sym_inputs.append(raw)
         added_symptoms: set[str] = set()
+        matched_raw: set[str] = set()
         for raw in sym_inputs:
-            for sid in self.base.resolve_clinical_label(raw, ("Symptom",)):
+            matches = self.base.resolve_clinical_label(raw, ("Symptom",))
+            if matches:
+                matched_raw.add(_normalize(raw))
+            for sid in matches:
                 if sid not in added_symptoms:
                     self._add(PATIENT_ID, sid, "experiences_symptom")
                     added_symptoms.add(sid)
+        self.unmatched_intent_symptoms = [
+            raw for raw in (self.intent_symptoms or [])
+            if _normalize(raw) and _normalize(raw) not in matched_raw
+        ]
 
         # on_treatment (treatment_type + treatment_phase)
         for raw in [mi.get("treatment_type"), mi.get("treatment_phase")]:

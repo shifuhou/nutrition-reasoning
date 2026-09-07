@@ -36,5 +36,5 @@
   // Boot.
   NR.Chat.init();
   loadSchema();
-  NR.Recommend.run();
+  NR.Recommend.run(false); // warm up the recs tab without yanking focus off Chat
 })();
