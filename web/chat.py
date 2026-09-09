@@ -23,11 +23,18 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Callable, Iterator
 
-from reasoning.llm import StructuredOutputError, complete_structured
+from reasoning import get_graph
+from reasoning.llm import (
+    StructuredOutputError,
+    ToolTurn,
+    complete_structured,
+)
 
 from . import prompts
+from .tool import Tool, ToolMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -88,15 +95,40 @@ def _conversation_text(messages: list[Message], limit: int = 12) -> str:
 
 
 def _format_recommendations(result_json: dict, limit: int = 5) -> str:
-    """One line per recipe with its best reasoning chain, for the reply prompt."""
+    """One line per recipe with its best reasoning chain and price, for the
+    reply prompt AND (doing double duty) as the tool_result text handed back
+    to the model after search_and_score -- see ChatEngine._agent_loop().
+
+    Includes each recipe's recipe_id for that second reason: get_reasoning_path
+    requires it as an argument, so it has to be visible in what the model
+    reads back from search_and_score, or the id simply doesn't exist anywhere
+    the model can discover it. This was a real gap (caught by checking against
+    Anthropic's "design tool responses to return only high-signal information
+    Claude needs for its next step" define-tools guidance) -- neither live
+    test happened to exercise get_reasoning_path, so it went unnoticed until
+    checked directly.
+
+    Also names any requested intent_symptoms that matched nothing in the KG
+    (see RecommendResult.unmatched_intent_symptoms) -- without this, a
+    batched search that partially failed looks identical, from the model's
+    side, to one that fully succeeded: it only ever saw "some recipes came
+    back", never which of its own search terms silently found nothing. That
+    was the actual reason realistic multi-symptom questions rarely triggered
+    a second, differently-worded search on their own.
+    """
     lines = []
     for r in result_json.get("recommendations", [])[:limit]:
         chain = ""
         paths = r.get("top_paths") or []
         if paths:
             chain = " -> ".join(n["label"] for n in paths[0].get("nodes", []))
-        lines.append(f"- {r['recipe_name']} (score {r['score']}): {chain}")
-    return "\n".join(lines) or "(none)"
+        price = f", ~${r['price_mxn']:.2f} MXN" if r.get("price_mxn") is not None else ""
+        lines.append(f"- {r['recipe_name']} (recipe_id: {r['recipe_id']}, score {r['score']}{price}): {chain}")
+    body = "\n".join(lines) or "(none)"
+    unmatched = result_json.get("unmatched_intent_symptoms") or []
+    if unmatched:
+        body += f"\n(no KG match found for: {', '.join(unmatched)} -- try different wording for these if they matter)"
+    return body
 
 
 class ChatEngine:
@@ -110,15 +142,292 @@ class ChatEngine:
         the ``complete()`` contract, never against a specific provider's SDK.
     recommend_fn:
         Callable ``(profile, intent_symptoms, use_llm) -> RecommendResult``.
+        Wrapped below into the agent loop's registered tools (see
+        ``web/tool.py``) — names the model can ask for via native tool-calling
+        (``reasoning.llm.ToolTurn`` / ``complete_with_tools``, Ring 2), rather
+        than something ``respond()`` calls unconditionally.
+
+    Tool registry: ``self.tools`` (what ``_agent_loop`` calls
+    ``provider.complete_with_tools()`` with) registers THREE tools flat, side
+    by side — no ``recommend_agent`` wrapper, no nested inner loop. An
+    earlier revision nested the first two behind a single ``recommend_agent``
+    tool (Deng Pan's originally confirmed shape, "recommend should call the
+    other tools"); that wrapper was removed because it bought indirection
+    without a real boundary to justify it -- one coordinator LLM call to pick
+    ``recommend_agent``, then a second LLM call one level in to pick the
+    actual tool, for a choice the top-level model can make directly. All
+    three tools live in ``self.tools`` like any other tool (see
+    ``web/tool.py`` for the ``Tool``/``ToolMetadata`` contract), and
+    ``_agent_loop`` is their only loop:
+
+      search_and_score
+          The full deterministic search. Grounded in the profile (including
+          dietary_info.likes/dislikes/allergies) plus the intent_symptoms arg
+          — a caregiver preference like/dislike is never a tool of its own,
+          it's already a field the model reads off ``profile`` (per Deng
+          Pan's feedback: "any data structure can be a parameter for AI
+          agent tools").
+      get_reasoning_path
+          Looks up ONE recipe's reasoning detail from the last
+          search_and_score result already produced *this turn* — it never
+          re-queries the graph. Exists for "why did you recommend X"
+          follow-ups without burning another search. Reads
+          ``context["last_search_result"]``, which ``_agent_loop`` sets
+          after every successful search_and_score call (see below).
+      check_price
+          Looks up ONE recipe's estimated grocery cost (MXN). Unlike
+          get_reasoning_path, price is a graph-wide fact, not patient-specific
+          reasoning, so it is NOT limited to this turn's search results — it
+          checks them first (reusing the already-computed match for free),
+          then falls back to the whole recipe catalog by name. See
+          ``_exec_check_price``.
     """
+
+    # Stopping policy for _agent_loop() (gap 3): bounds on iterations and
+    # tool calls so a confused model can never turn one turn into an
+    # unbounded loop -- reaching either falls back to a controlled answer
+    # instead.
+    _MAX_AGENT_ITERATIONS = 4
+    _MAX_TOOL_CALLS = 3
+    _MAX_AGENT_SECONDS = 20  # wall-clock budget for the WHOLE turn (deng-dev
+                              # plan item 3: "a time or token budget")
 
     def __init__(self, provider, recommend_fn: Callable):
         self.provider = provider
         self.recommend_fn = recommend_fn
+        # Both tools registered flat, directly on self.tools -- _agent_loop
+        # is their only loop, see the class docstring for why this replaced
+        # the earlier recommend_agent-wrapping-two-subtools shape.
+        self.tools: dict[str, Tool] = {
+            "search_and_score": Tool(
+                metadata=ToolMetadata(
+                    name="search_and_score",
+                    description=(
+                        "Search the clinical knowledge graph for food/recipe suggestions. "
+                        "Grounded automatically in the patient's whole profile — age, "
+                        "diagnosis, current symptoms, and dietary_info.likes/dislikes/"
+                        "allergies — you never pass profile fields as arguments, they are "
+                        "already read from context; a dislike is a hard block on any "
+                        "recipe containing it, a like is a scoring bonus. Combine that "
+                        "with the intent_symptoms you name here. Call this whenever you "
+                        "don't yet have search results this turn, or the results so far "
+                        "don't cover the caregiver's actual question (e.g. a symptom they "
+                        "asked about is missing or listed as unmatched). Never call it "
+                        "twice with the same intent_symptoms — if a call didn't help, "
+                        "either try genuinely different wording or stop searching and "
+                        "answer with what you have. Returns ranked recipes, each with its "
+                        "top reasoning paths (Patient -> ... -> Recipe) and score, plus "
+                        "any of your own intent_symptoms that matched nothing in the graph."
+                    ),
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "intent_symptoms": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": (
+                                    "Symptom(s)/concern(s) to search for right now, in the "
+                                    "caregiver's own words or clinical terms (e.g. "
+                                    "'náuseas', 'sore mouth'). An empty list is fine — it "
+                                    "searches on the profile alone."
+                                ),
+                            },
+                        },
+                        "required": ["intent_symptoms"],
+                    },
+                    input_examples=[
+                        {"intent_symptoms": ["náuseas"]},
+                        {"intent_symptoms": ["boca seca", "poco apetito"]},
+                        {"intent_symptoms": []},
+                    ],
+                ),
+                execute=lambda args, ctx: recommend_fn(
+                    ctx["profile"], (args or {}).get("intent_symptoms") or [],
+                    ctx["use_llm_judge"]).to_jsonable(),
+            ),
+            "get_reasoning_path": Tool(
+                metadata=ToolMetadata(
+                    name="get_reasoning_path",
+                    description=(
+                        "Look up the reasoning detail already computed for ONE recipe "
+                        "that a prior search_and_score call found earlier THIS turn — it "
+                        "does not search the graph again, so call it only after "
+                        "search_and_score has actually run this turn, and only for a "
+                        "recipe_id it actually returned. Use this when the caregiver asks "
+                        "to understand or justify a specific already-suggested recipe "
+                        "(e.g. 'why is that good for nausea?'), not for finding new "
+                        "recipes — search_and_score is for that. Calling it before any "
+                        "search_and_score this turn, or with an unknown recipe_id, returns "
+                        "an error instead of results. Returns that one recipe's name, "
+                        "score, and reasoning paths."
+                    ),
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "recipe_id": {
+                                "type": "string",
+                                "description": (
+                                    "The recipe_id of a recipe already returned by "
+                                    "search_and_score this turn — see its "
+                                    "recommendations[].recipe_id."
+                                ),
+                            },
+                        },
+                        "required": ["recipe_id"],
+                    },
+                    input_examples=[{"recipe_id": "recipe_0"}],
+                ),
+                execute=self._exec_get_reasoning_path,
+            ),
+            "check_price": Tool(
+                metadata=ToolMetadata(
+                    name="check_price",
+                    description=(
+                        "Look up ONE recipe's estimated grocery cost in Mexican pesos "
+                        "(MXN), built from real per-store ingredient prices. Price is a "
+                        "fact about the recipe itself, not about this patient, so — "
+                        "unlike get_reasoning_path — you do NOT need a prior "
+                        "search_and_score this turn to use it: pass a recipe name or "
+                        "recipe_id and it resolves against this turn's search results "
+                        "first (if any), then the whole recipe catalog. Use this when the "
+                        "caregiver asks about cost/price/budget for a specific recipe — "
+                        "already-suggested or not. Not for finding recipes in the first "
+                        "place — search_and_score is for that. If the result shows no "
+                        "price, no price data exists for that recipe; say so honestly "
+                        "rather than guessing a number. Returns that one recipe's name, "
+                        "price (MXN), coverage (share of its ingredients that were "
+                        "actually priced), whether any prices are LLM estimates rather "
+                        "than real market data, and which store chains they came from."
+                    ),
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "recipe": {
+                                "type": "string",
+                                "description": (
+                                    "The recipe's name, in the caregiver's own words or "
+                                    "your paraphrase (e.g. 'apple puree', 'puré de "
+                                    "manzana'), or its exact recipe_id if search_and_score "
+                                    "already returned it this turn."
+                                ),
+                            },
+                        },
+                        "required": ["recipe"],
+                    },
+                    input_examples=[
+                        {"recipe": "recipe_0"},
+                        {"recipe": "puré de manzana"},
+                    ],
+                ),
+                execute=self._exec_check_price,
+            ),
+        }
 
     @property
     def available(self) -> bool:
         return self.provider is not None
+
+    def _exec_get_reasoning_path(self, args: dict, ctx: dict) -> dict:
+        """``get_reasoning_path`` tool implementation: re-shape one recipe out
+        of this turn's last ``search_and_score`` result — no new graph query.
+        Raises ValueError (recorded as a normal failed tool call by
+        ``_agent_loop``, same as any other tool exception) if there's no
+        prior search this turn, or the recipe_id isn't in it."""
+        last = ctx.get("last_search_result")
+        if last is None:
+            raise ValueError("no search_and_score result yet this turn -- call "
+                              "search_and_score before get_reasoning_path")
+        recipe_id = (args or {}).get("recipe_id")
+        match = next((r for r in last.get("recommendations", [])
+                      if r.get("recipe_id") == recipe_id), None)
+        if match is None:
+            raise ValueError(f"recipe_id {recipe_id!r} was not in the last "
+                              "search_and_score result")
+        # Same envelope shape as search_and_score's output (RecommendResult.to_jsonable())
+        # so downstream code (recommendations event, _format_recommendations,
+        # transcript summary) never has to special-case which tool produced it.
+        return {
+            "recommendations": [match],
+            "blocked": [],
+            "patient_summary": last.get("patient_summary", ""),
+            "context_nodes": [],
+            "context_edges": [],
+            "unmatched_intent_symptoms": [],
+        }
+
+    def _exec_check_price(self, args: dict, ctx: dict) -> dict:
+        """``check_price`` tool implementation: one recipe's estimated
+        grocery cost (has_price edge -> Price node, see
+        ``reasoning.unified_graph``/``reasoning.recommender``).
+
+        Resolution order, cheapest and richest first:
+          1. this turn's last search_and_score result (if any), by
+             recipe_id or a case-insensitive substring match on recipe_name
+             -- reuses that recipe's already-computed score and reasoning
+             paths for free, same as get_reasoning_path;
+          2. failing that, every Recipe node in the whole graph, by the same
+             name match -- price is a graph-wide fact, not patient-specific
+             reasoning, so (unlike get_reasoning_path) this does NOT require
+             a prior search this turn to work.
+        Raises ValueError (recorded as a normal failed tool call) if nothing
+        matches either way.
+        """
+        query = ((args or {}).get("recipe") or "").strip()
+        if not query:
+            raise ValueError('"check_price" is missing a recipe name or recipe_id')
+        q_norm = query.lower()
+
+        last = ctx.get("last_search_result")
+        if last:
+            match = next(
+                (r for r in last.get("recommendations", [])
+                 if q_norm == (r.get("recipe_id") or "").lower()
+                 or q_norm in (r.get("recipe_name") or "").lower()),
+                None,
+            )
+            if match is not None:
+                # Same envelope shape as search_and_score/get_reasoning_path
+                # (RecommendResult.to_jsonable()) so downstream code never
+                # has to special-case which tool produced it.
+                return {
+                    "recommendations": [match],
+                    "blocked": [],
+                    "patient_summary": last.get("patient_summary", ""),
+                    "context_nodes": [], "context_edges": [], "unmatched_intent_symptoms": [],
+                }
+
+        graph = get_graph()
+        match_id, match_node = None, None
+        for rid in graph.recipe_ids:
+            node = graph.node(rid) or {}
+            label = (node.get("label_es") or node.get("label") or "").lower()
+            if q_norm == rid.lower() or q_norm == label:
+                match_id, match_node = rid, node
+                break
+            if match_id is None and label and (q_norm in label or label in q_norm):
+                match_id, match_node = rid, node
+        if match_id is None:
+            raise ValueError(f"no recipe matching {query!r} found")
+
+        price_node = next(
+            (graph.node(e.target) for e in graph.outgoing(match_id) if e.relation == "has_price"),
+            None,
+        ) or {}
+        return {
+            "recommendations": [{
+                "recipe_id": match_id,
+                "recipe_name": match_node.get("label_es") or match_node.get("label") or match_id,
+                "score": 0,
+                "top_paths": [],
+                "price_mxn": price_node.get("amount_mxn"),
+                "price_coverage": price_node.get("coverage"),
+                "price_includes_estimates": price_node.get("includes_estimates", False),
+                "price_store_chains": price_node.get("store_chains") or [],
+            }],
+            "blocked": [],
+            "patient_summary": "",
+            "context_nodes": [], "context_edges": [], "unmatched_intent_symptoms": [],
+        }
 
     # -- the three steps ----------------------------------------------------
     def _read(self, messages: list[Message], profile: dict,
@@ -176,6 +485,189 @@ class ChatEngine:
         )
         return self.provider.complete(prompt, temperature=0.4, max_tokens=700).strip()
 
+    def _agent_loop(self, messages: list[Message], profile: dict,
+                    use_llm_judge: bool) -> Iterator[Event]:
+        """Bounded tool-calling loop for a "recommend" turn (gap 3 of
+        ``docs/llm-harness-extension-plan.md``), over NATIVE tool-calling
+        (Ring 2 — see ``reasoning.llm.ToolTurn``/``complete_with_tools``):
+        each iteration calls the provider with the growing ``history`` of
+        ``ToolTurn``s and the registered tools' schemas; the model either
+        asks for a tool (``turn.tool_call``) or responds with plain text
+        (treated as the "I'm done" signal, same role ``final_answer`` used to
+        play). A tool's result is appended to ``history`` as a
+        ``role="tool_result"`` turn and fed back on the next call -- the
+        growing native history IS the transcript now, so there's no more
+        hand-rendered "what happened so far" text to build.
+
+        Stopping policy, enforced here rather than trusted to the model (see
+        ``docs/llm-harness-extension-plan.md`` item 3 on ``deng-dev``: "maximum
+        iterations and tool calls, a time or token budget, detection of
+        repeated identical calls or no progress, and bounded handling of
+        invalid actions or tool failures"):
+          - at most ``_MAX_AGENT_ITERATIONS`` decisions total;
+          - at most ``_MAX_TOOL_CALLS`` tool calls (successful or not);
+          - at most ``_MAX_AGENT_SECONDS`` wall-clock, checked before each
+            decision -- the "time ... budget" half of that sentence; nothing
+            here measures tokens, so this is the harness's chosen half of
+            "time or token budget";
+          - a repeated identical (tool, args) call ends the loop early -- no
+            new information would come of retrying it;
+          - so does a tool call whose result is a byte-for-byte repeat of an
+            earlier one even with *different* args -- "no progress" is about
+            the outcome, not just the input;
+          - a tool that raises, or whose args fail ``Tool.validate_args()``,
+            is recorded as a failed call (a ``tool_result`` starting with
+            "error: "), still counts against the budget, and never crashes
+            the turn;
+          - a provider-level failure (network error, malformed response) on
+            ``complete_with_tools`` itself ends the loop early -- there is no
+            more retry-on-malformed-JSON here, because native tool-calling
+            doesn't produce that failure mode; what's left to guard against
+            is only real transport/provider errors.
+        Exhausting the budget without the model responding in plain text
+        falls back to a grounded reply from the last successful tool result,
+        or a plain conversational reply if no tool ever succeeded.
+
+        Yields the same event shapes ``respond()`` already emits
+        (status/debug/recommendations) plus a final ``message`` event that
+        ``respond()`` pulls the reply text out of -- everything else is
+        forwarded to the client as-is.
+        """
+        user_message = messages[-1]["content"]
+        patient_summary = self._patient_summary(profile)
+        deadline = time.monotonic() + self._MAX_AGENT_SECONDS
+        # Ambient context threaded into each tool's execute(args, context) --
+        # things the model shouldn't have to pass itself (profile, the
+        # LLM-judge flag, the provider, this turn's deadline). "last_search_result"
+        # starts absent and is filled in below the first time search_and_score
+        # succeeds, so get_reasoning_path can read it back out. Local to this
+        # call, never stored on self -- ChatEngine is a shared singleton across
+        # concurrent chat turns (see web/services.py), so per-turn state has
+        # to live here, not on the instance.
+        context: dict = {"profile": profile, "use_llm_judge": use_llm_judge,
+                          "provider": self.provider, "deadline": deadline}
+        system_prompt = prompts.AGENT_LOOP_SYSTEM_PROMPT.format(
+            patient_summary=patient_summary or "unknown")
+        tool_dicts = [t.metadata.to_neutral_dict() for t in self.tools.values()]
+        history: list[ToolTurn] = [ToolTurn(role="user", text=user_message)]
+
+        tool_calls_made = 0
+        seen_calls: set[tuple] = set()
+        seen_result_summaries: set[str] = set()
+        last_result_json: dict | None = None
+        stop_reason = "max_iterations"  # overwritten below unless the loop
+                                         # simply runs out of iterations
+
+        def summary_event(reason: str) -> Event:
+            # A tracker for how many rounds the loop actually took this turn
+            # and why it stopped -- this just totals up what happened into
+            # one line instead of leaving it scattered across transient
+            # status-bubble text.
+            return {"type": "debug", "stage": "agent_loop_summary",
+                    "iterations_used": iteration, "max_iterations": self._MAX_AGENT_ITERATIONS,
+                    "tool_calls_used": tool_calls_made, "max_tool_calls": self._MAX_TOOL_CALLS,
+                    "stop_reason": reason}
+
+        for iteration in range(1, self._MAX_AGENT_ITERATIONS + 1):
+            if time.monotonic() >= deadline:
+                stop_reason = "time_budget"
+                logger.warning("agent loop hit its time budget; falling back")
+                break
+            yield {"type": "status", "text": f"Thinking (step {iteration})…"}
+
+            try:
+                turn = self.provider.complete_with_tools(
+                    system_prompt, history, tool_dicts, max_tokens=400)
+            except Exception as e:  # transport/provider failure, not a
+                                     # malformed-output one -- see docstring
+                stop_reason = "provider_error"
+                logger.warning(f"agent loop: complete_with_tools failed: {e}")
+                break
+            history.append(turn)
+
+            if turn.tool_call is None:
+                # Plain text with no tool call -- the model is done. Its text
+                # is discarded on purpose: the caregiver-facing reply is
+                # composed separately below, grounded in whatever the tools
+                # actually returned (same design as the old final_answer
+                # exit signal, just reached natively now).
+                stop_reason = "final_answer"
+                logger.warning(f"agent loop decision (iteration {iteration}): no tool call, done")
+                break
+
+            tc = turn.tool_call
+            logger.warning(f"agent loop decision (iteration {iteration}): "
+                            f"tool={tc.name!r} args={tc.input!r}")
+
+            if tc.name not in self.tools:
+                # Shouldn't happen -- the provider's own tools param
+                # constrains the model to registered names -- but stay
+                # defensive rather than crash the turn. Doesn't count against
+                # the tool-call budget: it was never a real call attempt.
+                history.append(ToolTurn(role="tool_result", tool_call_id=tc.id,
+                                         tool_result=f'error: unknown tool "{tc.name}"'))
+                continue
+
+            if tool_calls_made >= self._MAX_TOOL_CALLS:
+                stop_reason = "tool_call_budget"
+                logger.warning("agent loop hit its tool-call budget; falling back")
+                break
+            call_key = (tc.name, json.dumps(tc.input, sort_keys=True))
+            if call_key in seen_calls:
+                stop_reason = "repeated_call"
+                logger.warning(f"agent loop repeated {tc.name}({tc.input}); falling back")
+                break
+            seen_calls.add(call_key)
+
+            tool = self.tools[tc.name]
+            tool_calls_made += 1
+            arg_error = tool.validate_args(tc.input or {})
+            if arg_error:
+                # A malformed-but-schema-checkable call (e.g. missing a
+                # required arg) never reaches execute() -- recorded as a
+                # failed call, same budget accounting as any other tool
+                # error, so the model sees the mistake on its next decision.
+                logger.warning(f"tool '{tc.name}' args failed validation: {arg_error}")
+                history.append(ToolTurn(role="tool_result", tool_call_id=tc.id,
+                                         tool_result=f"error: {arg_error}"))
+                continue
+
+            yield {"type": "status", "text": "Searching recipes over the knowledge graph…"}
+            try:
+                result_json = tool.execute(tc.input, context)
+                last_result_json = result_json
+                if tc.name == "search_and_score":
+                    # get_reasoning_path reads this back out of context -- see
+                    # its execute(), _exec_get_reasoning_path.
+                    context["last_search_result"] = result_json
+                yield {"type": "recommendations", "data": result_json}
+                # The tool_result sent back to the model is a trimmed summary
+                # (not the raw result_json, which also carries frontend-only
+                # node "extras" metadata) -- "design tool responses to return
+                # only high-signal information" per Anthropic's define-tools
+                # best practices.
+                summary = _format_recommendations(result_json)
+                history.append(ToolTurn(role="tool_result", tool_call_id=tc.id, tool_result=summary))
+                if summary in seen_result_summaries:
+                    stop_reason = "no_progress"
+                    logger.warning("agent loop made no progress (repeat result); falling back")
+                    break
+                seen_result_summaries.add(summary)
+            except Exception as e:
+                logger.warning(f"tool '{tc.name}' failed: {e}")
+                history.append(ToolTurn(role="tool_result", tool_call_id=tc.id,
+                                         tool_result=f"error: {e}"))
+
+        # Budget exhausted, or a provider call failed outright -- controlled
+        # fallback, never an unbounded loop or a crash.
+        yield summary_event(stop_reason)
+        yield {"type": "status", "text": "Writing the reasoning…"}
+        if last_result_json is not None:
+            text = self._reply_recommend(user_message, patient_summary, last_result_json)
+        else:
+            text = self._reply_general(messages, patient_summary)
+        yield {"type": "message", "text": text}
+
     # -- public entry point -------------------------------------------------
     def respond(self, messages: list[Message], profile: dict,
                 use_llm_judge: bool = False) -> Iterator[Event]:
@@ -202,13 +694,12 @@ class ChatEngine:
             yield {"type": "profile", "profile": read["profile"]}
 
             if read["intent"] == "recommend":
-                yield {"type": "status", "text": "Searching recipes over the knowledge graph…"}
-                result = self.recommend_fn(read["profile"], read["intent_symptoms"], use_llm_judge)
-                result_json = result.to_jsonable()
-                yield {"type": "recommendations", "data": result_json}
-                yield {"type": "status", "text": "Writing the reasoning…"}
-                text = self._reply_recommend(user_message, result_json.get("patient_summary", ""),
-                                             result_json)
+                text = None
+                for ev in self._agent_loop(messages, read["profile"], use_llm_judge):
+                    if ev["type"] == "message":
+                        text = ev["text"]
+                    else:
+                        yield ev
             else:
                 yield {"type": "status", "text": "Thinking…"}
                 summary = self._patient_summary(read["profile"])

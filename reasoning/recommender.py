@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 
 from .unified_graph import Edge, PatientView, UnifiedGraph, get_graph, PATIENT_ID
 
@@ -53,6 +53,8 @@ EDGE_WEIGHT: dict[str, int] = {
     "addressed_by":        3,
     # Pass-through structural edges
     "contains":            0,
+    # Informational hop onto a Price node; doesn't affect recipe ranking.
+    "has_price":           0,
     "has_subgroup":        0,
     "requires_goal":       0,   # base; bonus added via combo below
     "requires_constraint": 0,
@@ -164,6 +166,13 @@ _NODE_EXTRA_FIELDS = (
     "summary",
     "age",
     "sex",
+    "amount_mxn",
+    "currency",
+    "source",
+    "brands",
+    "store_chains",
+    "coverage",
+    "includes_estimates",
 )
 
 
@@ -191,6 +200,8 @@ class PathNode:
 
 @dataclass
 class PathEdge:
+    source: str
+    target: str
     relation: str
     weight: int
 
@@ -209,6 +220,10 @@ class Recommendation:
     recipe_index: int | None
     score: int
     top_paths: list[Path]
+    price_mxn: float | None = None
+    price_coverage: float | None = None
+    price_includes_estimates: bool = False
+    price_store_chains: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -237,6 +252,11 @@ class RecommendResult:
     # drugs, etc.). NOT part of any scoring path.
     context_nodes: list[PathNode]
     context_edges: list[ContextEdge]
+    # Which requested intent_symptoms matched nothing in the KG -- see
+    # PatientView.unmatched_intent_symptoms. Lets a caller (the chat agent
+    # loop) tell a partially-failed batched search apart from a fully
+    # successful one, instead of only ever seeing "some recipes came back".
+    unmatched_intent_symptoms: list[str] = field(default_factory=list)
 
     def to_jsonable(self) -> dict:
         return {
@@ -246,6 +266,10 @@ class RecommendResult:
                     "recipe_name": r.recipe_name,
                     "recipe_index": r.recipe_index,
                     "score": r.score,
+                    "price_mxn": r.price_mxn,
+                    "price_coverage": r.price_coverage,
+                    "price_includes_estimates": r.price_includes_estimates,
+                    "price_store_chains": r.price_store_chains,
                     "top_paths": [
                         {
                             "score": p.score,
@@ -261,6 +285,7 @@ class RecommendResult:
             "patient_summary": self.patient_summary,
             "context_nodes": [asdict(n) for n in self.context_nodes],
             "context_edges": [asdict(e) for e in self.context_edges],
+            "unmatched_intent_symptoms": list(self.unmatched_intent_symptoms),
         }
 
 
@@ -326,6 +351,7 @@ class Recommender:
             patient_summary=pv.patient_summary,
             context_nodes=context_nodes,
             context_edges=context_edges,
+            unmatched_intent_symptoms=pv.unmatched_intent_symptoms,
         )
 
     def _extract_patient_context(self, pv: PatientView, top_recs: list[Recommendation]):
@@ -606,8 +632,12 @@ class Recommender:
         from collections import defaultdict
         by_recipe: dict[str, list[Path]] = defaultdict(list)
         for p in completed:
-            if p.nodes:
-                by_recipe[p.nodes[-1].id].append(p)
+            # The terminal Recipe node, not necessarily p.nodes[-1] — a trailing
+            # Price hop (has_price) follows every Recipe (and every FoodCategory
+            # anchor) in the materialized path.
+            recipe_node = next((n for n in reversed(p.nodes) if n.type == "Recipe"), None)
+            if recipe_node:
+                by_recipe[recipe_node.id].append(p)
 
         scored: list[Recommendation] = []
         for rid, paths in by_recipe.items():
@@ -619,12 +649,17 @@ class Recommender:
             if total <= 0 and not any(p.score > 0 for p in top):
                 continue   # no positive evidence at all
             rnode = pv.node(rid) or {}
+            price_node = self._price_node(pv, rid) or {}
             scored.append(Recommendation(
                 recipe_id=rid,
                 recipe_name=rnode.get("label_es") or rnode.get("label") or rid,
                 recipe_index=rnode.get("recipe_index"),
                 score=total,
                 top_paths=top,
+                price_mxn=price_node.get("amount_mxn"),
+                price_coverage=price_node.get("coverage"),
+                price_includes_estimates=price_node.get("includes_estimates", False),
+                price_store_chains=price_node.get("store_chains") or [],
             ))
         scored.sort(key=lambda r: (-r.score, r.recipe_id))
         return scored
@@ -678,21 +713,47 @@ class Recommender:
         edges = []
         score = 0
         prev_rel: str | None = None
+        prev_id: str | None = None
         for i, nid in enumerate(node_ids):
             n = pv.node(nid)
             if n is None:
                 # Skip phantom nodes (shouldn't happen but be defensive)
                 continue
             nodes.append(PathNode.from_node(n))
-            if i > 0:
+            if i > 0 and prev_id is not None:
                 rel = rels[i - 1]
                 base_w = EDGE_WEIGHT.get(rel, 0)
                 bonus = COMBO_BONUS.get((prev_rel, rel), 0) if prev_rel is not None else 0
                 w = base_w + bonus
-                edges.append(PathEdge(relation=rel, weight=w))
+                edges.append(PathEdge(source=prev_id, target=nid, relation=rel, weight=w))
                 score += w
                 prev_rel = rel
+            prev_id = nid
+            # Price lives as its own node off FoodCategory/Recipe (has_price),
+            # not as descriptor fields, so splice it in as its own hop right
+            # where it's attached. Each edge here names its real endpoints, so
+            # this renders as a side branch off FoodCategory/Recipe instead of
+            # sitting inline between it and whatever real edge comes next —
+            # the anchor node keeps its direct edge onward regardless of where
+            # this branch lands in the flat `nodes`/`edges` arrays. prev_rel is
+            # left untouched so a later real edge's combo-bonus lookup still
+            # sees the true preceding relation.
+            if n.get("type") in ("FoodCategory", "Recipe"):
+                price_node = self._price_node(pv, nid)
+                if price_node:
+                    nodes.append(PathNode.from_node(price_node))
+                    w = EDGE_WEIGHT.get("has_price", 0)
+                    edges.append(PathEdge(source=nid, target=price_node["id"], relation="has_price", weight=w))
+                    score += w
         return Path(score=score, nodes=nodes, edges=edges)
+
+    @staticmethod
+    def _price_node(pv: PatientView, nid: str) -> dict | None:
+        """Return the Price node attached to a FoodCategory/Recipe via has_price, if any."""
+        for e in pv.outgoing(nid):
+            if e.relation == "has_price":
+                return pv.node(e.target)
+        return None
 
 
 # ============================================================

@@ -42,8 +42,11 @@ NR.Chat = (function () {
     (data.recommendations || []).slice(0, 5).forEach((r) => {
       const p = (r.top_paths && r.top_paths[0]) ? r.top_paths[0].nodes : [];
       const why = p.slice(1, -1).map((n) => n.label).join(" › ");
+      const priceBadge = r.price_mxn != null
+        ? `<span class="badge price" title="${Math.round((r.price_coverage || 0) * 100)}% de ingredientes con precio${r.price_includes_estimates ? " (incl. estimaciones)" : ""}">$${r.price_mxn.toFixed(2)} MXN</span>`
+        : "";
       const c = document.createElement("div"); c.className = "reccard";
-      c.innerHTML = `<span class="badge">${r.score}</span><span>${esc(r.recipe_name)}</span>`
+      c.innerHTML = `<span class="badge">${r.score}</span>${priceBadge}<span>${esc(r.recipe_name)}</span>`
         + (why ? `<span class="rc-why">${esc(why)}</span>` : "");
       c.onclick = () => { NR.Graph.isolate(r); NR.switchToTab("graph"); };
       wrap.appendChild(c);
@@ -62,6 +65,13 @@ NR.Chat = (function () {
     if (busy || !available) return;
     const text = $("chatinput").value.trim();
     if (!text) return;
+    // The form is the source of truth: read it fresh right before sending, so
+    // any manual edit since the last turn is what the model actually sees.
+    // syncForm() below already writes everything the model learns back into
+    // these same fields, so reading them here closes the loop -- edits are
+    // never silently ignored, and facts learned from conversation persist
+    // across turns without the two ever going out of sync.
+    profile = NR.Recommend.buildProfile().profile;
     $("chatinput").value = ""; autoGrow();
     messages.push({ role: "user", content: text }); bubble("user", esc(text)); save();
     setBusy(true);
@@ -74,12 +84,20 @@ NR.Chat = (function () {
       else if (ev.type === "recommendations") { recs = ev.data; NR.Graph.render(ev.data); }
       // TEMP (remove after testing): surfaces a real structured-output retry
       // if one actually fires during live chat, instead of it being invisible.
-      else if (ev.type === "debug") {
+      else if (ev.type === "debug" && ev.stage !== "agent_loop_summary") {
         const cls = "debug" + (ev.ok ? "" : " fail");
         const text = ev.ok
           ? `[attempt ${ev.attempt}] ✅ valid JSON — parsed successfully`
           : `[attempt ${ev.attempt}] ❌ ${esc(ev.error)} — retrying…`;
         bubble(cls, text);
+      }
+      // Agent-loop tracker: how many of the loop's own rounds this turn
+      // actually used, and which stopping-policy guard ended it (or
+      // "final_answer" if the model just decided it was done). One line,
+      // persists in the transcript instead of vanishing with the status bubble.
+      else if (ev.type === "debug" && ev.stage === "agent_loop_summary") {
+        bubble("debug summary", `🔁 ${ev.iterations_used}/${ev.max_iterations} step(s) · `
+          + `${ev.tool_calls_used}/${ev.max_tool_calls} tool call(s) · stopped: ${ev.stop_reason}`);
       }
       else if (ev.type === "message") {
         messages.push({ role: "assistant", content: ev.text }); save();

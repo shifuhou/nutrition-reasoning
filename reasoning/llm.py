@@ -51,6 +51,7 @@ import re
 import ssl
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from typing import Callable, Protocol
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,129 @@ def load_dotenv(path: str | None = None) -> None:
             os.environ[key] = val
 
 
+@dataclass
+class ToolCall:
+    """One tool invocation the model asked for, normalized out of whichever
+    provider's native wire format produced it (Anthropic ``tool_use`` block,
+    OpenAI-style ``tool_calls`` entry, ...)."""
+    id: str
+    name: str
+    input: dict
+
+
+@dataclass
+class ToolTurn:
+    """One turn in a native tool-calling exchange (Ring 2 of
+    https://platform.claude.com/docs/en/agents-and-tools/tool-use/build-a-tool-using-agent),
+    provider-neutral. A growing ``list[ToolTurn]`` IS the conversation history
+    — no separate hand-rendered "transcript so far" text is needed, unlike a
+    prompt-JSON approach; each provider's ``complete_with_tools`` rebuilds its
+    own native message array from this list on every call.
+
+    Meaning by ``role``:
+      "user"        -- ``text`` is a user message.
+      "assistant"   -- either ``tool_call`` is set (the model wants a tool
+                       call) or just ``text`` (the model's own final-turn
+                       text — callers may ignore this and compose the
+                       user-facing reply separately; see ChatEngine._agent_loop).
+      "tool_result" -- ``tool_call_id`` + ``tool_result`` is the executed
+                       tool's result, addressed back to a prior ``tool_call``.
+    """
+    role: str
+    text: str | None = None
+    tool_call: ToolCall | None = None
+    tool_call_id: str | None = None
+    tool_result: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Native tool-calling wire-format conversion, shared by every provider that
+# speaks Anthropic's tool_use/tool_result shape (Bedrock Claude today).
+# ---------------------------------------------------------------------------
+def _neutral_tool_to_anthropic(t: dict) -> dict:
+    out = {"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]}
+    if t.get("input_examples"):
+        out["input_examples"] = t["input_examples"]
+    return out
+
+
+def _tool_turn_to_anthropic_message(t: ToolTurn) -> dict:
+    if t.role == "user":
+        return {"role": "user", "content": t.text or ""}
+    if t.role == "assistant":
+        if t.tool_call is not None:
+            content = [{"type": "tool_use", "id": t.tool_call.id,
+                        "name": t.tool_call.name, "input": t.tool_call.input}]
+            if t.text:
+                content.insert(0, {"type": "text", "text": t.text})
+            return {"role": "assistant", "content": content}
+        return {"role": "assistant", "content": t.text or ""}
+    if t.role == "tool_result":
+        return {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": t.tool_call_id, "content": t.tool_result or ""}]}
+    raise ValueError(f"unknown ToolTurn role {t.role!r}")
+
+
+def _anthropic_response_to_tool_turn(data: dict) -> ToolTurn:
+    blocks = data.get("content") or []
+    tool_block = next((b for b in blocks if b.get("type") == "tool_use"), None)
+    text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text") or None
+    if tool_block:
+        return ToolTurn(role="assistant", text=text,
+                         tool_call=ToolCall(id=tool_block["id"], name=tool_block["name"],
+                                             input=tool_block.get("input") or {}))
+    return ToolTurn(role="assistant", text=text or "")
+
+
+# ---------------------------------------------------------------------------
+# Native tool-calling wire-format conversion for OpenAI-style function
+# calling (DeepSeek's OpenAI-compatible API today).
+# ---------------------------------------------------------------------------
+def _neutral_tool_to_openai(t: dict) -> dict:
+    # OpenAI's function-calling schema has no equivalent of Anthropic's
+    # input_examples field, so it's simply not carried over here — DeepSeek
+    # only ever sees the description + parameters for a tool.
+    return {"type": "function", "function": {
+        "name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
+
+
+def _tool_turn_to_openai_message(t: ToolTurn) -> dict:
+    if t.role == "user":
+        return {"role": "user", "content": t.text or ""}
+    if t.role == "assistant":
+        if t.tool_call is not None:
+            return {"role": "assistant", "content": t.text,
+                    "tool_calls": [{"id": t.tool_call.id, "type": "function",
+                                     "function": {"name": t.tool_call.name,
+                                                  "arguments": json.dumps(t.tool_call.input, ensure_ascii=False)}}]}
+        return {"role": "assistant", "content": t.text or ""}
+    if t.role == "tool_result":
+        return {"role": "tool", "tool_call_id": t.tool_call_id, "content": t.tool_result or ""}
+    raise ValueError(f"unknown ToolTurn role {t.role!r}")
+
+
+def _openai_response_to_tool_turn(data: dict) -> ToolTurn:
+    choices = data.get("choices") or []
+    if not choices:
+        return ToolTurn(role="assistant", text="")
+    msg = choices[0].get("message") or {}
+    tool_calls = msg.get("tool_calls") or []
+    text = msg.get("content") or None
+    if tool_calls:
+        tc = tool_calls[0]  # Ring 2 scope: one tool call decided per turn,
+                             # same as the rest of this harness's loop — a
+                             # provider offering more (Ring 3, parallel calls)
+                             # only ever has its first one acted on.
+        fn = tc.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        return ToolTurn(role="assistant", text=text,
+                         tool_call=ToolCall(id=tc.get("id", ""), name=fn.get("name", ""), input=args))
+    return ToolTurn(role="assistant", text=text or "")
+
+
 class LLMProvider(Protocol):
     """The one contract every model provider must satisfy. Prompts, parsing,
     routing, and tool logic in this harness are written against this contract
@@ -91,6 +215,19 @@ class LLMProvider(Protocol):
 
     def complete(self, prompt: str, *, temperature: float = 0.0,
                  max_tokens: int = 1024) -> str:
+        ...
+
+    def complete_with_tools(self, system: str, history: list[ToolTurn], tools: list[dict],
+                             *, temperature: float = 0.0, max_tokens: int = 1024) -> ToolTurn:
+        """One native tool-calling turn (Ring 2): given the system prompt and
+        the conversation-so-far as a provider-neutral ``ToolTurn`` history,
+        ask the model to either call one of ``tools`` (each a neutral
+        ``{"name", "description", "input_schema", ...}`` dict — see
+        ``web/tool.py``'s ``ToolMetadata.to_neutral_dict()``) or respond with
+        its own plain text. Returns the new ``ToolTurn`` (never raises for a
+        malformed model reply the way ``complete_structured`` has to guard
+        against — that whole retry mechanism exists only because plain-text
+        completions have no such guarantee; native tool-calling does)."""
         ...
 
 
@@ -122,6 +259,39 @@ class BedrockClaude:
         resp = self._client.invoke_model(modelId=self.model_id, body=json.dumps(body))
         data = json.loads(resp["body"].read())
         return data["content"][0]["text"] if data.get("content") else ""
+
+    def complete_with_tools(self, system: str, history: list[ToolTurn], tools: list[dict],
+                             *, temperature: float = 0.0, max_tokens: int = 1024) -> ToolTurn:
+        """Native Anthropic tool-calling (Ring 2) over the same Bedrock
+        invoke_model endpoint ``complete()`` uses — a real ``tools`` array in
+        the request body, and a real ``tool_use`` content block back, instead
+        of asking the model to hand-write JSON inside plain text.
+
+        ``disable_parallel_tool_use`` is deliberate, not an oversight: this
+        harness's ``ToolTurn``/``ToolCall`` shapes and the agent loop
+        (``ChatEngine._agent_loop``) assume exactly one tool call per turn
+        (Ring 2 scope, not Ring 3's parallel calls —
+        see build-a-tool-using-agent's own Ring 1 guidance: "Use tool_choice
+        ... disable_parallel_tool_use: true for predictable single-tool
+        behavior"). Without this, a response with >1 tool_use block would
+        have every block past the first silently dropped when parsed
+        (``_anthropic_response_to_tool_turn`` only reads one), AND the
+        reconstructed assistant message sent back on the next loop iteration
+        would then misrepresent what the model actually said — a corrupted
+        transcript, not just a missed tool call.
+        """
+        body = {
+            "anthropic_version": "bedrock-2023-05-31",
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "system": system,
+            "messages": [_tool_turn_to_anthropic_message(t) for t in history],
+            "tools": [_neutral_tool_to_anthropic(t) for t in tools],
+            "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
+        }
+        resp = self._client.invoke_model(modelId=self.model_id, body=json.dumps(body))
+        data = json.loads(resp["body"].read())
+        return _anthropic_response_to_tool_turn(data)
 
     def complete_blocks(self, system, content_blocks, *, temperature: float = 0.0,
                         max_tokens: int = 16000, output_config=None) -> str:
@@ -219,6 +389,52 @@ class DeepSeekClient:
                 last_error = e
                 logger.warning(f"DeepSeek request failed (attempt {attempt}/{max_attempts}): {e}")
         raise RuntimeError(f"DeepSeek request failed after {max_attempts} attempts") from last_error
+
+    def complete_with_tools(self, system: str, history: list[ToolTurn], tools: list[dict],
+                             *, temperature: float = 0.0, max_tokens: int = 1024,
+                             max_attempts: int = 3) -> ToolTurn:
+        """Native OpenAI-style function calling (Ring 2) — DeepSeek's chat
+        completions API supports the same ``tools``/``tool_calls`` mechanism
+        as OpenAI's; this is real structured tool selection, not JSON typed
+        into plain text (see the module-level ``_neutral_tool_to_openai`` /
+        ``_openai_response_to_tool_turn`` converters).
+
+        ``parallel_tool_calls: false`` is the OpenAI-API-shape equivalent of
+        Bedrock's ``disable_parallel_tool_use`` above -- same reason: this
+        harness's loops assume exactly one tool call per turn, and without
+        this a multi-call response would have every call past the first
+        silently dropped, corrupting the reconstructed history on the next
+        loop iteration. See ``BedrockClaude.complete_with_tools``'s docstring
+        for the full explanation."""
+        messages = [{"role": "system", "content": system}] + [
+            _tool_turn_to_openai_message(t) for t in history]
+        body = json.dumps({
+            "model": self.model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "messages": messages,
+            "tools": [_neutral_tool_to_openai(t) for t in tools],
+            "parallel_tool_calls": False,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+            },
+        )
+        last_error: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=60, context=_https_ssl_context()) as resp:
+                    data = json.loads(resp.read())
+                return _openai_response_to_tool_turn(data)
+            except (urllib.error.URLError, TimeoutError) as e:
+                last_error = e
+                logger.warning(f"DeepSeek tool-call request failed (attempt {attempt}/{max_attempts}): {e}")
+        raise RuntimeError(f"DeepSeek tool-call request failed after {max_attempts} attempts") from last_error
 
 
 # Runtime provider selection — the one place a provider name maps to a client.
@@ -318,7 +534,8 @@ def complete_structured(provider: LLMProvider, build_prompt: Callable[[int, str 
         except ValueError as e:
             last_error = str(e)
             logger.warning(
-                f"structured output failed validation (attempt {attempt}/{max_attempts}): {last_error}")
+                f"structured output failed validation (attempt {attempt}/{max_attempts}): {last_error}\n"
+                f"    raw model reply: {text[:500]!r}")
             if on_attempt:
                 on_attempt(attempt, last_error)
             continue

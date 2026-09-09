@@ -88,6 +88,12 @@ NODE_TYPES = {
         "required_fields": ["id", "label", "type"],
         "optional_fields": ["label_es", "description"],
     },
+    "Price": {
+        "description": "Grocery price data for a FoodCategory ingredient or aggregate price for a Recipe (kg_build/kg2_recipes/enrich_prices.py)",
+        "required_fields": ["id", "label", "type"],
+        "optional_fields": ["label_es", "amount_mxn", "currency", "source",
+                             "brands", "store_chains", "coverage", "includes_estimates"],
+    },
 }
 
 # ============================================================
@@ -238,6 +244,14 @@ RELATIONSHIP_TYPES = {
         "description": "Clinical mechanism is addressed by adopting this dietary constraint or food strategy",
         "valid_source": ["ClinicalRationale"],
         "valid_target": ["Constraint", "FoodCategory", "NutrientGoal"],
+    },
+    # ------------------------------------------------------------
+    # Price linking relation
+    # ------------------------------------------------------------
+    "has_price": {
+        "description": "Food category or recipe has this price data node",
+        "valid_source": ["FoodCategory", "Recipe"],
+        "valid_target": ["Price"],
     },
 }
 
