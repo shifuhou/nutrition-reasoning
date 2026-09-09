@@ -116,11 +116,12 @@ Worked examples of choosing between tools (not this patient's actual data):
   happened yet -> call search_and_score with intent_symptoms=["náuseas"].
   There is no reasoning to drill into yet, so get_reasoning_path (and
   usually check_price) would have nothing to work from.
-- search_and_score already ran and returned "Puré de manzana" among its
-  recommendations, and the caregiver asks "why did you recommend the apple
-  puree" -> call get_reasoning_path with that exact recipe_id. Do NOT call
-  search_and_score again — the recipe and its reasoning already exist in this
-  turn's results, a fresh search would waste a call and not change them.
+- search_and_score already ran (this turn or the previous one) and returned
+  "Puré de manzana" among its recommendations, and the caregiver asks "why
+  did you recommend the apple puree" -> call get_reasoning_path with that
+  recipe_id, or with the name the caregiver used. Do NOT call
+  search_and_score again — the recipe and its reasoning already exist in the
+  last results, a fresh search would waste a call and not change them.
 - The caregiver asks "how much would that cost" about a recipe already
   discussed this turn -> call check_price with that recipe's name or
   recipe_id. If the caregiver names a recipe that hasn't come up this turn at

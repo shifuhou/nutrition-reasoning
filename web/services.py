@@ -21,6 +21,7 @@ from reasoning import Recommender, get_graph
 from reasoning.recommender import EDGE_WEIGHT, META_PATHS
 
 from .chat import ChatEngine
+from .scripted import SCENARIOS, ScriptedToolProvider
 
 # --------------------------------------------------------------------------
 # Recommenders (deterministic always; LLM lazily, shares the cached graph)
@@ -92,7 +93,17 @@ def schema_payload() -> dict:
         "edge_weights": EDGE_WEIGHT,
         "meta_paths": meta_paths,
         "llm_available": llm_recommender() is not None,
+        # Stopping-policy limits of the chat agent loop, for the demo's
+        # "step n/N · tool calls m/M" counter.
+        "agent_loop_limits": {"max_iterations": ChatEngine._MAX_AGENT_ITERATIONS,
+                              "max_tool_calls": ChatEngine._MAX_TOOL_CALLS,
+                              "max_seconds": ChatEngine._MAX_AGENT_SECONDS},
         "chat_available": bool(chat_engine() and chat_engine().available),
+        # Credential-free replays of the agent loop for the /demo page.
+        "demo_scenarios": [
+            {"name": sc.name, "title": sc.title, "user_message": sc.user_message}
+            for sc in SCENARIOS.values()
+        ],
     }
 
 
@@ -144,15 +155,57 @@ def recommend_payload(profile: dict, intent_symptoms: list, use_llm: bool) -> di
     return payload
 
 
-def chat_stream(messages: list, profile: dict, use_llm: bool) -> Iterator[str]:
-    """Yield the chat turn as NDJSON lines (one JSON event per line)."""
-    engine = chat_engine()
-    if engine is None or not engine.available:
-        yield json.dumps({"type": "error", "text": "Chat needs Bedrock credentials (.env)."}) + "\n"
-        yield json.dumps({"type": "done"}) + "\n"
-        return
-    for ev in engine.respond(messages or [], profile or {}, use_llm_judge=use_llm):
+def chat_stream(messages: list, profile: dict, use_llm: bool,
+                scenario: str | None = None,
+                last_search_result: dict | None = None) -> Iterator[str]:
+    """Yield the chat turn as NDJSON lines (one JSON event per line).
+
+    ``scenario`` (optional) names a credential-free replay from
+    ``web/scripted.py``: the model is scripted, every tool still runs for
+    real. ``last_search_result`` is the previous turn's search payload echoed
+    back by the client (cross-turn tool memory, see ChatEngine.respond).
+    """
+    if scenario:
+        sc = SCENARIOS.get(scenario)
+        if sc is None:
+            yield json.dumps({"type": "error", "text": f"unknown demo scenario {scenario!r}"}) + "\n"
+            yield json.dumps({"type": "done"}) + "\n"
+            return
+        # Per request, never cached: the scripted provider carries a cursor.
+        # The LLM judge is a real-model hook, so it is off in a scripted run.
+        engine = ChatEngine(ScriptedToolProvider(sc), _chat_recommend)
+        use_llm = False
+    else:
+        engine = chat_engine()
+        if engine is None or not engine.available:
+            yield json.dumps({"type": "error", "text": "Chat needs Bedrock credentials (.env)."}) + "\n"
+            yield json.dumps({"type": "done"}) + "\n"
+            return
+    for ev in engine.respond(messages or [], profile or {}, use_llm_judge=use_llm,
+                             last_search_result=last_search_result):
         yield json.dumps(ev, ensure_ascii=False) + "\n"
+
+
+def tools_payload() -> list[dict]:
+    """The chat agent's tool registry in three shapes: the harness's neutral
+    dict (web/tool.py) and the two native wire formats it is converted into
+    (Anthropic tool_use, OpenAI-style function calling) -- for the demo's
+    "tool schema design" view. Uses the same converters the providers use."""
+    from reasoning.llm import _neutral_tool_to_anthropic, _neutral_tool_to_openai
+
+    engine = chat_engine()
+    if engine is None:
+        # No credentials: the registry is identical regardless of provider.
+        engine = ChatEngine(ScriptedToolProvider(SCENARIOS["happy"]), _chat_recommend)
+    out = []
+    for tool in engine.tools.values():
+        neutral = tool.metadata.to_neutral_dict()
+        out.append({
+            "neutral": neutral,
+            "anthropic": _neutral_tool_to_anthropic(neutral),
+            "openai": _neutral_tool_to_openai(neutral),
+        })
+    return out
 
 
 def retry_demo_stream(scenario: str) -> Iterator[str]:

@@ -94,6 +94,34 @@ def _conversation_text(messages: list[Message], limit: int = 12) -> str:
     return "\n".join(lines)
 
 
+def _phase(name: str, **fields) -> Event:
+    """One phase-ENTRY event for the demo UI (see docs/plans/01-harness-demo-ui).
+
+    Emitted at the moment the agent loop enters a stage -- routing, decision,
+    tool_call, tool_exec, tool_result, loop_check, respond -- so a client can
+    keep a single "current phase" and animate it until the next one arrives.
+    Purely observational: nothing in the loop branches on these.
+    """
+    return {"type": "phase", "phase": name, **fields}
+
+
+def _loop_check(iteration: int, cont: bool, stop_reason: str | None) -> Event:
+    """The loop_check phase event: did the loop decide to go round again
+    (``cont``) or stop, and why. ``continue`` is a Python keyword, hence the
+    helper rather than a plain ``_phase(...)`` call at every exit."""
+    return _phase("loop_check", iteration=iteration, **{"continue": cont},
+                  stop_reason=stop_reason)
+
+
+# Status-bubble text shown while a tool runs, per tool (the old single
+# "Searching recipes…" line was shown for check_price too).
+_TOOL_STATUS = {
+    "search_and_score": "Searching recipes over the knowledge graph…",
+    "get_reasoning_path": "Looking up the reasoning path…",
+    "check_price": "Checking the recipe price…",
+}
+
+
 def _format_recommendations(result_json: dict, limit: int = 5) -> str:
     """One line per recipe with its best reasoning chain and price, for the
     reply prompt AND (doing double duty) as the tool_result text handed back
@@ -250,16 +278,15 @@ class ChatEngine:
                     name="get_reasoning_path",
                     description=(
                         "Look up the reasoning detail already computed for ONE recipe "
-                        "that a prior search_and_score call found earlier THIS turn — it "
-                        "does not search the graph again, so call it only after "
-                        "search_and_score has actually run this turn, and only for a "
-                        "recipe_id it actually returned. Use this when the caregiver asks "
-                        "to understand or justify a specific already-suggested recipe "
-                        "(e.g. 'why is that good for nausea?'), not for finding new "
-                        "recipes — search_and_score is for that. Calling it before any "
-                        "search_and_score this turn, or with an unknown recipe_id, returns "
-                        "an error instead of results. Returns that one recipe's name, "
-                        "score, and reasoning paths."
+                        "that a prior search_and_score call found — this turn or the "
+                        "previous one — it does not search the graph again, so call it "
+                        "only for a recipe that search_and_score actually returned. Use "
+                        "this when the caregiver asks to understand or justify a specific "
+                        "already-suggested recipe (e.g. 'why is that good for nausea?'), "
+                        "not for finding new recipes — search_and_score is for that. If "
+                        "no search result exists yet, or the recipe is not in it, it "
+                        "returns an error instead of results. Returns that one recipe's "
+                        "name, score, and reasoning paths."
                     ),
                     input_schema={
                         "type": "object",
@@ -268,14 +295,15 @@ class ChatEngine:
                                 "type": "string",
                                 "description": (
                                     "The recipe_id of a recipe already returned by "
-                                    "search_and_score this turn — see its "
-                                    "recommendations[].recipe_id."
+                                    "search_and_score (see recommendations[].recipe_id), "
+                                    "or, on a follow-up turn, the recipe name the "
+                                    "caregiver used (e.g. 'atole')."
                                 ),
                             },
                         },
                         "required": ["recipe_id"],
                     },
-                    input_examples=[{"recipe_id": "recipe_0"}],
+                    input_examples=[{"recipe_id": "recipe_0"}, {"recipe_id": "atole"}],
                 ),
                 execute=self._exec_get_reasoning_path,
             ),
@@ -327,21 +355,36 @@ class ChatEngine:
     def available(self) -> bool:
         return self.provider is not None
 
+    @staticmethod
+    def _find_in_last_search(last: dict, query: str) -> dict | None:
+        """One recommendation out of a search_and_score payload, by exact
+        recipe_id first, then by case-insensitive substring of the recipe
+        name (what the model knows on a follow-up turn). Shared by
+        get_reasoning_path and check_price."""
+        recs = (last or {}).get("recommendations", [])
+        match = next((r for r in recs if r.get("recipe_id") == query), None)
+        q_norm = query.lower()
+        if match is None and q_norm:
+            match = next((r for r in recs if q_norm in (r.get("recipe_name") or "").lower()), None)
+        return match
+
     def _exec_get_reasoning_path(self, args: dict, ctx: dict) -> dict:
         """``get_reasoning_path`` tool implementation: re-shape one recipe out
-        of this turn's last ``search_and_score`` result — no new graph query.
-        Raises ValueError (recorded as a normal failed tool call by
-        ``_agent_loop``, same as any other tool exception) if there's no
-        prior search this turn, or the recipe_id isn't in it."""
+        of the last ``search_and_score`` result (this turn's, or the previous
+        turn's when the client echoed it back) — no new graph query.
+        ``recipe_id`` may be the exact id or a case-insensitive fragment of
+        the recipe name, since on a follow-up turn the model only knows the
+        name the caregiver used. Raises ValueError (recorded as a normal
+        failed tool call by ``_agent_loop``, same as any other tool
+        exception) if there's no prior search, or nothing in it matches."""
         last = ctx.get("last_search_result")
         if last is None:
-            raise ValueError("no search_and_score result yet this turn -- call "
+            raise ValueError("no search_and_score result available -- call "
                               "search_and_score before get_reasoning_path")
-        recipe_id = (args or {}).get("recipe_id")
-        match = next((r for r in last.get("recommendations", [])
-                      if r.get("recipe_id") == recipe_id), None)
+        query = str((args or {}).get("recipe_id") or "").strip()
+        match = self._find_in_last_search(last, query)
         if match is None:
-            raise ValueError(f"recipe_id {recipe_id!r} was not in the last "
+            raise ValueError(f"recipe {query!r} was not in the last "
                               "search_and_score result")
         # Same envelope shape as search_and_score's output (RecommendResult.to_jsonable())
         # so downstream code (recommendations event, _format_recommendations,
@@ -379,12 +422,7 @@ class ChatEngine:
 
         last = ctx.get("last_search_result")
         if last:
-            match = next(
-                (r for r in last.get("recommendations", [])
-                 if q_norm == (r.get("recipe_id") or "").lower()
-                 or q_norm in (r.get("recipe_name") or "").lower()),
-                None,
-            )
+            match = self._find_in_last_search(last, query)
             if match is not None:
                 # Same envelope shape as search_and_score/get_reasoning_path
                 # (RecommendResult.to_jsonable()) so downstream code never
@@ -486,7 +524,8 @@ class ChatEngine:
         return self.provider.complete(prompt, temperature=0.4, max_tokens=700).strip()
 
     def _agent_loop(self, messages: list[Message], profile: dict,
-                    use_llm_judge: bool) -> Iterator[Event]:
+                    use_llm_judge: bool,
+                    last_search_result: dict | None = None) -> Iterator[Event]:
         """Bounded tool-calling loop for a "recommend" turn (gap 3 of
         ``docs/llm-harness-extension-plan.md``), over NATIVE tool-calling
         (Ring 2 — see ``reasoning.llm.ToolTurn``/``complete_with_tools``):
@@ -546,6 +585,12 @@ class ChatEngine:
         # to live here, not on the instance.
         context: dict = {"profile": profile, "use_llm_judge": use_llm_judge,
                           "provider": self.provider, "deadline": deadline}
+        if last_search_result:
+            # Cross-turn memory: the client echoes back the last
+            # search_and_score result it received, so a follow-up turn
+            # ("why that recipe?", "how much is it?") can use
+            # get_reasoning_path / check_price without searching again.
+            context["last_search_result"] = last_search_result
         system_prompt = prompts.AGENT_LOOP_SYSTEM_PROMPT.format(
             patient_summary=patient_summary or "unknown")
         tool_dicts = [t.metadata.to_neutral_dict() for t in self.tools.values()]
@@ -572,8 +617,10 @@ class ChatEngine:
             if time.monotonic() >= deadline:
                 stop_reason = "time_budget"
                 logger.warning("agent loop hit its time budget; falling back")
+                yield _loop_check(iteration, False, stop_reason)
                 break
             yield {"type": "status", "text": f"Thinking (step {iteration})…"}
+            yield _phase("decision", iteration=iteration)
 
             try:
                 turn = self.provider.complete_with_tools(
@@ -582,6 +629,7 @@ class ChatEngine:
                                      # malformed-output one -- see docstring
                 stop_reason = "provider_error"
                 logger.warning(f"agent loop: complete_with_tools failed: {e}")
+                yield _loop_check(iteration, False, stop_reason)
                 break
             history.append(turn)
 
@@ -593,11 +641,14 @@ class ChatEngine:
                 # exit signal, just reached natively now).
                 stop_reason = "final_answer"
                 logger.warning(f"agent loop decision (iteration {iteration}): no tool call, done")
+                yield _loop_check(iteration, False, stop_reason)
                 break
 
             tc = turn.tool_call
             logger.warning(f"agent loop decision (iteration {iteration}): "
                             f"tool={tc.name!r} args={tc.input!r}")
+            yield _phase("tool_call", iteration=iteration, call_id=tc.id,
+                         tool=tc.name, args=tc.input or {})
 
             if tc.name not in self.tools:
                 # Shouldn't happen -- the provider's own tools param
@@ -606,16 +657,21 @@ class ChatEngine:
                 # the tool-call budget: it was never a real call attempt.
                 history.append(ToolTurn(role="tool_result", tool_call_id=tc.id,
                                          tool_result=f'error: unknown tool "{tc.name}"'))
+                yield _phase("tool_result", call_id=tc.id, tool=tc.name, ok=False,
+                             summary=None, error=f'unknown tool "{tc.name}"')
+                yield _loop_check(iteration, True, None)
                 continue
 
             if tool_calls_made >= self._MAX_TOOL_CALLS:
                 stop_reason = "tool_call_budget"
                 logger.warning("agent loop hit its tool-call budget; falling back")
+                yield _loop_check(iteration, False, stop_reason)
                 break
             call_key = (tc.name, json.dumps(tc.input, sort_keys=True))
             if call_key in seen_calls:
                 stop_reason = "repeated_call"
                 logger.warning(f"agent loop repeated {tc.name}({tc.input}); falling back")
+                yield _loop_check(iteration, False, stop_reason)
                 break
             seen_calls.add(call_key)
 
@@ -630,9 +686,13 @@ class ChatEngine:
                 logger.warning(f"tool '{tc.name}' args failed validation: {arg_error}")
                 history.append(ToolTurn(role="tool_result", tool_call_id=tc.id,
                                          tool_result=f"error: {arg_error}"))
+                yield _phase("tool_result", call_id=tc.id, tool=tc.name, ok=False,
+                             summary=None, error=arg_error)
+                yield _loop_check(iteration, True, None)
                 continue
 
-            yield {"type": "status", "text": "Searching recipes over the knowledge graph…"}
+            yield {"type": "status", "text": _TOOL_STATUS.get(tc.name, f"Running {tc.name}…")}
+            yield _phase("tool_exec", call_id=tc.id, tool=tc.name)
             try:
                 result_json = tool.execute(tc.input, context)
                 last_result_json = result_json
@@ -640,7 +700,8 @@ class ChatEngine:
                     # get_reasoning_path reads this back out of context -- see
                     # its execute(), _exec_get_reasoning_path.
                     context["last_search_result"] = result_json
-                yield {"type": "recommendations", "data": result_json}
+                yield {"type": "recommendations", "data": result_json,
+                       "tool": tc.name, "call_id": tc.id}
                 # The tool_result sent back to the model is a trimmed summary
                 # (not the raw result_json, which also carries frontend-only
                 # node "extras" metadata) -- "design tool responses to return
@@ -648,20 +709,31 @@ class ChatEngine:
                 # best practices.
                 summary = _format_recommendations(result_json)
                 history.append(ToolTurn(role="tool_result", tool_call_id=tc.id, tool_result=summary))
+                yield _phase("tool_result", call_id=tc.id, tool=tc.name, ok=True,
+                             summary=summary, error=None)
                 if summary in seen_result_summaries:
                     stop_reason = "no_progress"
                     logger.warning("agent loop made no progress (repeat result); falling back")
+                    yield _loop_check(iteration, False, stop_reason)
                     break
                 seen_result_summaries.add(summary)
+                yield _loop_check(iteration, True, None)
             except Exception as e:
                 logger.warning(f"tool '{tc.name}' failed: {e}")
                 history.append(ToolTurn(role="tool_result", tool_call_id=tc.id,
                                          tool_result=f"error: {e}"))
+                yield _phase("tool_result", call_id=tc.id, tool=tc.name, ok=False,
+                             summary=None, error=str(e))
+                yield _loop_check(iteration, True, None)
 
         # Budget exhausted, or a provider call failed outright -- controlled
         # fallback, never an unbounded loop or a crash.
+        if stop_reason == "max_iterations":
+            # The only exit that is not a `break`: the for-loop simply ran out.
+            yield _loop_check(self._MAX_AGENT_ITERATIONS, False, stop_reason)
         yield summary_event(stop_reason)
         yield {"type": "status", "text": "Writing the reasoning…"}
+        yield _phase("respond", mode="recommend", grounded=last_result_json is not None)
         if last_result_json is not None:
             text = self._reply_recommend(user_message, patient_summary, last_result_json)
         else:
@@ -670,8 +742,14 @@ class ChatEngine:
 
     # -- public entry point -------------------------------------------------
     def respond(self, messages: list[Message], profile: dict,
-                use_llm_judge: bool = False) -> Iterator[Event]:
-        """Yield NDJSON-ready events for one assistant turn."""
+                use_llm_judge: bool = False,
+                last_search_result: dict | None = None) -> Iterator[Event]:
+        """Yield NDJSON-ready events for one assistant turn.
+
+        ``last_search_result`` is the ``recommendations`` payload the client
+        received from the previous turn's search_and_score call (if any),
+        echoed back so follow-up tools can reuse it -- see ``_agent_loop``.
+        """
         if not self.available:
             yield {"type": "error", "text": "Chat needs Bedrock credentials (.env)."}
             return
@@ -692,16 +770,20 @@ class ChatEngine:
             for ev in retry_events:
                 yield ev
             yield {"type": "profile", "profile": read["profile"]}
+            yield _phase("routing", intent=read["intent"],
+                         intent_symptoms=read["intent_symptoms"])
 
             if read["intent"] == "recommend":
                 text = None
-                for ev in self._agent_loop(messages, read["profile"], use_llm_judge):
+                for ev in self._agent_loop(messages, read["profile"], use_llm_judge,
+                                           last_search_result=last_search_result):
                     if ev["type"] == "message":
                         text = ev["text"]
                     else:
                         yield ev
             else:
                 yield {"type": "status", "text": "Thinking…"}
+                yield _phase("respond", mode="general", grounded=False)
                 summary = self._patient_summary(read["profile"])
                 text = self._reply_general(messages, summary)
 

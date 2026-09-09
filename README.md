@@ -241,6 +241,54 @@ when credentials are available; otherwise it runs the deterministic pipeline.
 > (web layer) and `boto3` (the LLM steps); the reasoning engine itself needs
 > nothing.
 
+### Harness demo (`/demo`)
+
+A presentation view of the **agent harness itself** (the "🎬 Demo" link in the
+header). Three columns: the patient profile, the chat with one card per tool
+call, and the harness view — an agent-loop diagram whose current stage runs a
+marquee while the loop is in it, a compact reasoning graph that lights up what
+the tool pulled out of the knowledge graph, and the registered tools shown in
+the harness's neutral shape plus the Anthropic and OpenAI wire formats.
+
+It runs **without model credentials**: pick a scripted scenario
+(`web/scripted.py`) and the model's decisions are replayed while every tool
+executes for real over the real graph. With `.env` present, "Live LLM" drives
+the same animation from the real provider.
+
+| Scenario | What it shows |
+|---|---|
+| `general` | a non-food question: routed straight to a reply, no agent loop |
+| `happy` | one `search_and_score`, then the model answers |
+| `followup` | search, then `get_reasoning_path` for one result in the same turn |
+| `followup2` | a follow-up turn that reuses the previous turn's search (client echoes it back as `last_search_result`) |
+| `price` | `check_price` with no prior search |
+| `repeat` | stopping policy: an identical call is refused (`repeated_call`) |
+| `budget` | stopping policy: the tool-call budget runs out (`tool_call_budget`) |
+| `bad_args` | a schema-invalid call is reported back to the model, which recovers |
+
+The animation is driven by **phase events** on the existing NDJSON chat
+stream, emitted at the entry of each stage (nothing in the loop branches on
+them):
+
+| `phase` | extra keys |
+|---|---|
+| `routing` | `intent`, `intent_symptoms` |
+| `decision` | `iteration` |
+| `tool_call` | `iteration`, `call_id`, `tool`, `args` |
+| `tool_exec` | `call_id`, `tool` |
+| `tool_result` | `call_id`, `tool`, `ok`, `summary`, `error` |
+| `loop_check` | `iteration`, `continue`, `stop_reason` (`final_answer`, `repeated_call`, `no_progress`, `tool_call_budget`, `max_iterations`, `time_budget`, `provider_error`) |
+| `respond` | `mode` (`recommend`/`general`), `grounded` |
+
+The `recommendations` event now also carries `tool` and `call_id`.
+`POST /api/chat` accepts two optional fields: `scenario` (a scripted replay)
+and `last_search_result` (the previous turn's search payload, for cross-turn
+follow-ups). `GET /api/tools` returns the tool registry in all three formats.
+
+```bash
+pip install pytest && python -m pytest tests   # event-sequence tests, no credentials
+```
+
 ### Chat
 
 The **Chat** tab is a small conversational front-end over the same engine. One

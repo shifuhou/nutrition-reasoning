@@ -9,6 +9,11 @@ Thin routing only — all logic lives in ``services.py`` (backend) and
     GET  /api/kg               -> clinical graph {nodes, edges}
     POST /api/recommend        -> ranked recipes + reasoning paths (JSON)
     POST /api/chat             -> one chat turn, streamed as NDJSON
+                                  (optional "scenario": credential-free
+                                  scripted replay for the demo page)
+    GET  /api/tools            -> the agent's tool registry in neutral,
+                                  Anthropic and OpenAI wire formats
+    GET  /demo                 -> the harness demo page (static/demo.html)
     POST /api/debug/retry-demo -> credential-free demo of the structured-
                                   output retry mechanism, streamed as NDJSON
 
@@ -24,6 +29,7 @@ from __future__ import annotations
 import os
 import pathlib
 import sys
+from typing import Optional
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, StreamingResponse
@@ -48,6 +54,10 @@ class ChatRequest(BaseModel):
     messages: list[dict] = []
     profile: dict = {}
     use_llm: bool = False
+    # typing.Optional (not `X | None`): pydantic evaluates these at runtime
+    # and the project still runs on Python 3.9.
+    scenario: Optional[str] = None            # web/scripted.py replay, no credentials
+    last_search_result: Optional[dict] = None  # previous turn's search payload, echoed back
 
 
 class RetryDemoRequest(BaseModel):
@@ -60,9 +70,19 @@ def index():
     return FileResponse(_STATIC / "index.html")
 
 
+@app.get("/demo")
+def demo():
+    return FileResponse(_STATIC / "demo.html")
+
+
 @app.get("/api/schema")
 def api_schema():
     return services.schema_payload()
+
+
+@app.get("/api/tools")
+def api_tools():
+    return services.tools_payload()
 
 
 @app.get("/api/kg")
@@ -77,7 +97,9 @@ def api_recommend(req: RecommendRequest):
 
 @app.post("/api/chat")
 def api_chat(req: ChatRequest):
-    stream = services.chat_stream(req.messages, req.profile, req.use_llm)
+    stream = services.chat_stream(req.messages, req.profile, req.use_llm,
+                                  scenario=req.scenario,
+                                  last_search_result=req.last_search_result)
     return StreamingResponse(stream, media_type="application/x-ndjson")
 
 

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nutrition Reasoning · Harness demo</title>
+<link rel="stylesheet" href="/static/css/styles.css" />
+<link rel="stylesheet" href="/static/css/demo.css" />
+
+<!-- Third-party libraries (CDN) -->
+<script src="https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+
+<!-- Shared modules from the main page (config first), then the demo modules. -->
+<script defer src="/static/js/config.js"></script>
+<script defer src="/static/js/api.js"></script>
+<script defer src="/static/js/recommend.js"></script>
+<script defer src="/static/js/demo/loop.js"></script>
+<script defer src="/static/js/demo/minigraph.js"></script>
+<script defer src="/static/js/demo/tools.js"></script>
+<script defer src="/static/js/demo/cards.js"></script>
+<script defer src="/static/js/demo/chatpanel.js"></script>
+<script defer src="/static/js/demo/main.js"></script>
+</head>
+<body>
+<header>
+  <h1>🧬 Nutrition Reasoning · <span class="hl">Harness demo</span></h1>
+  <span class="sub">watch the agent loop route, decide, call tools, and reason over the knowledge graph</span>
+  <a class="navlink" href="/">← Home</a>
+  <div class="llm-toggle">
+    <span id="llmLabel">LLM gate/select</span>
+    <label class="switch"><input type="checkbox" id="llm"><span class="slider"></span></label>
+  </div>
+</header>
+
+<main class="demo">
+  <!-- Left: patient profile (same ids as the main page so NR.Recommend.buildProfile/syncForm work). -->
+  <aside>
+    <h2>Patient profile</h2>
+    <div class="row">
+      <div><label class="f">Age</label><input id="age" value="6"></div>
+      <div><label class="f">Weight (kg)</label><input id="weight" value="16"></div>
+    </div>
+    <label class="f">Sex</label>
+    <select id="sex"><option value="female">female</option><option value="male">male</option></select>
+    <label class="f">Diagnosis</label>
+    <input id="diagnosis" value="Leucemia">
+    <label class="f">Treatment</label>
+    <input id="treatment" value="Quimioterapia">
+    <label class="f">Symptoms (comma-separated)</label>
+    <textarea id="symptoms">náuseas, mucositis</textarea>
+    <h2>Diet</h2>
+    <label class="f">Likes</label><input id="likes" value="arroz">
+    <label class="f">Dislikes</label><input id="dislikes" value="">
+    <label class="f">Allergies</label><input id="allergies" value="">
+    <p class="note">The profile is sent with every turn and injected into the graph as the
+      Patient node — the model never has to pass it as a tool argument.</p>
+    <button class="ghost" id="clearchat">🗑 Clear conversation</button>
+  </aside>
+
+  <!-- Middle: chat + tool-call cards. -->
+  <section class="chatcol">
+    <div id="chatlog"></div>
+    <div id="chatbar">
+      <select id="scenario" title="Scripted replay (no credentials) or the live model"></select>
+      <textarea id="chatinput" rows="1" placeholder="Describe the patient and ask what they can eat…"></textarea>
+      <button id="chatsend">Send</button>
+    </div>
+  </section>
+
+  <!-- Right: the harness view. -->
+  <section class="harness">
+    <div class="panel">
+      <div class="ptitle">Agent loop <span id="loopmeta" class="meta"></span>
+        <button id="nextstep" class="next" disabled title="Advance to the next stage (or press Space)">Next ▶</button></div>
+      <div id="loop"></div>
+    </div>
+    <div class="panel grow">
+      <div class="ptitle">Tool ↔ knowledge graph <span id="graphmeta" class="meta"></span></div>
+      <div id="minigraph"></div>
+      <div class="legend" id="minilegend"></div>
+    </div>
+    <div class="panel">
+      <div class="ptitle">Registered tools <span class="meta">what the model sees</span></div>
+      <div id="toolreg"></div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

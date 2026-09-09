@@ -5,16 +5,19 @@ NR.Chat = (function () {
   const { $ } = NR;
   const KEY = "nr_chat";
   let messages = [], profile = {}, busy = false, available = true;
+  // Last search_and_score payload, echoed back next turn so follow-up tools
+  // (get_reasoning_path / check_price) can reuse it without re-searching.
+  let lastSearch = null;
 
   const logEl = () => $("chatlog");
   const scroll = () => { logEl().scrollTop = logEl().scrollHeight; };
   const esc = (s) => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
   const md = (s) => { try { return marked.parse(s || "", { gfm: true, breaks: true }); } catch (e) { return esc(s); } };
 
-  function save() { try { localStorage.setItem(KEY, JSON.stringify({ messages, profile })); } catch (e) {} }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify({ messages, profile, lastSearch })); } catch (e) {} }
   function load() {
-    try { const d = JSON.parse(localStorage.getItem(KEY) || "{}"); messages = d.messages || []; profile = d.profile || {}; }
-    catch (e) { messages = []; profile = {}; }
+    try { const d = JSON.parse(localStorage.getItem(KEY) || "{}"); messages = d.messages || []; profile = d.profile || {}; lastSearch = d.lastSearch || null; }
+    catch (e) { messages = []; profile = {}; lastSearch = null; }
   }
 
   function bubble(cls, html) {
@@ -81,7 +84,7 @@ NR.Chat = (function () {
     const on = (ev) => {
       if (ev.type === "status") { status.querySelector(".stx").textContent = ev.text; scroll(); }
       else if (ev.type === "profile") { profile = ev.profile; NR.Recommend.syncForm(profile); save(); }
-      else if (ev.type === "recommendations") { recs = ev.data; NR.Graph.render(ev.data); }
+      else if (ev.type === "recommendations") { recs = ev.data; NR.Graph.render(ev.data); if (ev.tool === "search_and_score") { lastSearch = ev.data; save(); } }
       // TEMP (remove after testing): surfaces a real structured-output retry
       // if one actually fires during live chat, instead of it being invisible.
       else if (ev.type === "debug" && ev.stage !== "agent_loop_summary") {
@@ -108,7 +111,7 @@ NR.Chat = (function () {
     };
 
     try {
-      await NR.Api.chatStream({ messages, profile, use_llm: $("llm").checked }, on);
+      await NR.Api.chatStream({ messages, profile, use_llm: $("llm").checked, last_search_result: lastSearch }, on);
     } catch (e) { on({ type: "error", text: e.message }); }
     finally { status.remove(); setBusy(false); $("chatinput").focus(); }
   }

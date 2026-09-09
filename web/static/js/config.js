@@ -27,6 +27,8 @@ window.NR = (function () {
   };
 
   const $ = (id) => document.getElementById(id);
+  // HTML-escape untrusted text before it goes into innerHTML.
+  const esc = (s) => { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
   const splitList = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
   const colorOf = (t) => TYPE_COLOR[t] || "#7f8c8d";
   const shapeOf = (t) => SHAPE[t] || "dot";
@@ -68,7 +70,7 @@ window.NR = (function () {
 
   return {
     TYPE_COLOR, SHAPE, EMOJI,
-    $, splitList, colorOf, shapeOf, emojiOf, whiteFont,
+    $, esc, splitList, colorOf, shapeOf, emojiOf, whiteFont,
     baseStyle, buildLegend, switchToTab,
     lastResult: null,   // the current RecommendResult, shared by graph/recommend/chat
   };

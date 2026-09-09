@@ -25,3 +25,6 @@ uvicorn
 PyPDF2
 pdfplumber
 pandas
+
+# Dev only — tests/ (scripted agent-loop scenarios; no credentials needed)
+pytest

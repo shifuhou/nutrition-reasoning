@@ -1,0 +1,83 @@
+/* Harness demo page (/demo). Builds on styles.css; only the three-column
+   layout, the agent-loop diagram, the tool cards and the mini graph live here. */
+header h1 .hl{color:var(--accent)}
+main.demo{display:grid;grid-template-columns:300px 1fr 560px;grid-template-rows:minmax(0,1fr);height:calc(100vh - 49px);overflow:hidden}
+main.demo > *{min-height:0}
+main.demo aside{width:auto;min-width:0;overflow:auto}
+aside .note{font-size:11px;color:var(--muted);line-height:1.5;margin:14px 0 8px}
+
+/* ---- middle column ---- */
+.chatcol{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--line);background:var(--panel)}
+.chatcol #chatlog{flex:1;min-height:0;overflow:auto;padding:16px}
+.chatcol #chatbar{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line);align-items:flex-end}
+.chatcol #chatinput{flex:1;resize:none;font:inherit;border:1px solid var(--line);border-radius:10px;padding:9px 12px;max-height:140px}
+.chatcol #chatsend{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer}
+.chatcol #chatsend:disabled{opacity:.5;cursor:not-allowed}
+#scenario{font:inherit;font-size:12px;border:1px solid var(--line);border-radius:10px;padding:9px 8px;max-width:210px;background:var(--panel2)}
+
+/* tool-call cards live inline in the transcript */
+.toolcard{margin:8px 0;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;background:var(--panel2);font-size:12px;overflow:hidden}
+.toolcard .head{display:flex;align-items:center;gap:8px;padding:7px 10px;font-weight:600}
+.toolcard .head .tname{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent)}
+.toolcard .head .st{margin-left:auto;font-weight:500;color:var(--muted)}
+.toolcard.ok{border-left-color:var(--accent2)}
+.toolcard.ok .st{color:var(--accent2)}
+.toolcard.err{border-left-color:#d9534f}
+.toolcard.err .st{color:#d9534f}
+.toolcard pre{margin:0;padding:6px 10px;background:#1f2733;color:#e6edf3;font-size:11px;white-space:pre-wrap;word-break:break-word}
+.toolcard .res{padding:6px 10px;color:var(--text);white-space:pre-wrap;line-height:1.45;border-top:1px dashed var(--line)}
+.toolcard .spin{width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.msg.phase{font-size:11px;color:var(--muted);background:transparent;padding:2px 0}
+
+/* ---- right column ---- */
+.harness{display:flex;flex-direction:column;gap:10px;padding:10px;overflow:auto;background:var(--bg)}
+.harness .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0}
+.harness .panel.grow{flex:1;min-height:260px}
+.ptitle{font-size:12px;font-weight:600;letter-spacing:.3px;text-transform:uppercase;color:var(--muted);padding:8px 12px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+.ptitle .meta{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:500}
+.ptitle .next{margin-left:8px;font:inherit;font-size:12px;font-weight:700;text-transform:none;letter-spacing:0;border:0;border-radius:8px;padding:4px 12px;background:var(--accent);color:#fff;cursor:pointer;opacity:.35;transition:opacity .2s}
+.ptitle .next:not(:disabled){opacity:1;animation:nudge 1.2s ease-in-out infinite}
+@keyframes nudge{0%,100%{box-shadow:0 0 0 0 rgba(47,127,224,.45)}50%{box-shadow:0 0 0 6px rgba(47,127,224,0)}}
+#loop{padding:6px 8px}
+#loop svg{width:100%;height:auto;display:block}
+#minigraph{flex:1;min-height:220px;position:relative}
+#minilegend{position:static;margin:0;border:0;border-top:1px solid var(--line);border-radius:0;box-shadow:none;display:flex;flex-wrap:wrap;gap:4px 12px;padding:6px 10px;font-size:11px}
+
+/* agent-loop diagram: state-driven, no timers. The node for the current phase
+   carries .active and runs the marquee until the next phase event arrives. */
+#loop .node rect{fill:var(--panel2);stroke:#c8d0db;stroke-width:1.5;transition:fill .25s,stroke .25s}
+#loop .node text{font:600 12px system-ui,sans-serif;fill:#8b98a8;text-anchor:middle;pointer-events:none}
+#loop .node .sub{font-weight:500;font-size:10px}
+#loop .node.visited rect{fill:#e6f0fc;stroke:var(--accent)}
+#loop .node.visited text{fill:var(--text)}
+#loop .node.active rect{fill:#fff4dc;stroke:#f39c12}
+#loop .node.active text{fill:#1f2733}
+#loop .node.stop rect{fill:#fdecea;stroke:#d9534f}
+#loop .node.done rect{fill:#e3f7f1;stroke:var(--accent2)}
+#loop .node .ring{fill:none;stroke:#f39c12;stroke-width:3;stroke-dasharray:10 7;opacity:0;transition:opacity .2s}
+#loop .node.active .ring{opacity:1;animation:marquee .9s linear infinite}
+#loop .node.graph rect{stroke-dasharray:4 3}
+@keyframes marquee{to{stroke-dashoffset:-34}}
+#loop .edge{fill:none;stroke:#c8d0db;stroke-width:1.5;transition:stroke .25s}
+#loop .edge.dashed{stroke-dasharray:5 4}
+#loop .edge.lit{stroke:var(--accent);stroke-width:2}
+#loop .edge.stoplit{stroke:#d9534f;stroke-width:2}
+#loop .edge.flow{stroke:var(--accent2);stroke-width:2.5;stroke-dasharray:6 5;animation:marquee .6s linear infinite}
+#loop .elabel{font:500 9px system-ui,sans-serif;fill:#8b98a8}
+#loop .elabel.lit{fill:var(--accent)}
+#loop .elabel.stoplit{fill:#d9534f}
+#loop marker path{fill:#c8d0db}
+#loop .edge.lit + marker path{fill:var(--accent)}
+
+/* registered tools */
+#toolreg{padding:6px 10px;max-height:190px;overflow:auto}
+.treg{border:1px solid var(--line);border-radius:8px;margin:4px 0;font-size:11px;overflow:hidden}
+.treg summary{cursor:pointer;padding:6px 8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);font-weight:600;list-style:none;display:flex;gap:8px;align-items:center}
+.treg summary .req{margin-left:auto;font-family:system-ui;color:var(--muted);font-weight:500}
+.treg .desc{padding:0 8px 6px;color:var(--text);line-height:1.45;font-family:system-ui}
+.treg .fmt{display:flex;gap:4px;padding:0 8px 6px}
+.treg .fmt button{font:inherit;font-size:10px;border:1px solid var(--line);background:var(--panel2);border-radius:6px;padding:2px 7px;cursor:pointer}
+.treg .fmt button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.treg pre{margin:0;padding:6px 8px;background:#1f2733;color:#e6edf3;font-size:10px;white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto}
+.treg.hot{border-color:#f39c12;box-shadow:0 0 0 2px #f39c1244}
